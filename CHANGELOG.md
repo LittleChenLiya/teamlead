@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.0 — 2026-12-06
+
+- 新增 `teamlead setup --host codex|claude|all`：注册 MCP 并写入保守的自动调度规则，支持 `--dry-run`、`--no-agents-md`、备份和幂等更新；无法安全迁移的宿主配置会明确拒绝，不覆盖其他 MCP。
+- CLI 与 MCP 共用后端子 agent 预检：登录、网关、额度等已知问题在创建运行前给出修复建议；可用 `--no-preflight` 或 `preflight: false` 跳过。
+- MCP 的运行/恢复结果会先列出已完成 quick 子任务的早期文字答复，不必等待最慢的文件任务。
+- 新增可重复的首次运行评测 `npm run eval:first-run`，覆盖 quick、并行多任务、文字交付降级、短答复反向对照和鉴权分类；修复了评测清理吞掉断言异常造成的假通过。
+- 中英文 README 改为面向 Codex、Claude Code 等 coding agent 的通用执行层说明，并写清自动调度边界、关闭和移除方式。
+- 验证：1542 项测试（1541 pass、1 skip、0 fail）、首跑评测 5/5、打包检查及隔离安装通过；真实 Codex 网关任务与真实 Claude Code 接入未在本版本发布前完成验证。
+
 ## 0.27.15 — 2026-12-04
 
 - 新增 `--backend opencode`：OpenCode 桌面版的安装包里带了一份 CLI，Windows 上 teamlead 会自己找到它，不用另装、也不用加进 PATH；PATH 上已经有 `opencode` 时优先用 PATH 上那个。
