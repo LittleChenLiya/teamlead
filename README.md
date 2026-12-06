@@ -2,17 +2,22 @@
 
 # teamlead
 
-一句话说清要做什么，它拆成几条并行的任务线，交给几个子 agent 跑，最后合并成一份报告。
+给 Codex、Claude Code 等 coding agent 配一个团队领班：一句目标，拆成并行任务线，跑完验收产物、断点续跑，最后合并成一份报告。
 
-装不装宿主都能用：独立命令行、Claude Code / Cursor 的 MCP 工具、DeepSeek Harness 插件，三种入口共用同一套引擎。
+同一个引擎提供 `teamlead` 命令行、MCP 工具和 DeepSeek Harness 插件。你的 agent 负责理解和调用，teamlead 负责调度、执行和留下可恢复的运行记录。
 
 [![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
 ```bash
-npx -y @xiangyixie/teamlead run "把 feedback.csv 的反馈归成三类高频问题，再写一页 0.8.0 的发布说明，两份都放进 deliverables/"
+# 接入 Codex 和/或 Claude Code：注册 MCP，并写入“何时自动派活”的全局规则
+npx -y @xiangyixie/teamlead setup --host codex
+npx -y @xiangyixie/teamlead setup --host claude
+
+# 不接宿主，直接跑一条目标
+npx -y @xiangyixie/teamlead run "把 feedback.csv 的反馈归成三类高频问题，再写一页发布说明，放进 deliverables/" --backend codex
 ```
 
-不用先装宿主，也不用手写配置。第一次用先跑 `teamlead doctor`，它告诉你用的是哪个命令、状态存在哪。Node ≥ 24.9，0 个运行时依赖，状态只写本地。
+Node ≥ 24.9，0 个运行时依赖，状态只写本地。`setup` 会先备份原配置；先加 `--dry-run` 可以只看会改什么。第一次直接跑用 `teamlead doctor` 检查后端。
 
 <img width="760" alt="在 DeepSeek Harness 的超级智能体里一次真实运行：一句话目标，它接下任务跑完，结果和产物回到会话里" src="https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif">
 
@@ -128,9 +133,24 @@ $ teamlead resume 20261204T021325-d6ef
 
 `note.md` 里就是这次要的内容，子任务只做了必要的那几件事。
 
-## 接到 Claude Code / Cursor（MCP）
+## 接入 Codex / Claude Code（MCP）
 
-在 MCP 配置里加一段，就能在自己的对话里直接派活：
+一条命令完成接入；它会注册 teamlead MCP，并写入自动调度规则：
+
+```bash
+npx -y @xiangyixie/teamlead setup --host codex --backend codex
+npx -y @xiangyixie/teamlead setup --host claude --backend claude
+```
+
+支持 `--host codex|claude|all`、`--dry-run`、`--no-agents-md`、`--cwd`、`--state-dir`。Codex 改 `~/.codex/config.toml` 和 `AGENTS.md`；Claude Code 改 `~/.claude.json` 和 `~/.claude/CLAUDE.md`。修改前都会备份，重复执行只更新 teamlead 自己的配置块。
+
+自动调度很保守：两条以上独立工作线、跨多个文件、长跑任务才会起 run；一次问答或一个小改动直接做。不想让某个宿主自动派活，setup 时加 `--no-agents-md`，或删掉指令文件里 `<!-- teamlead:begin -->` 到 `<!-- teamlead:end -->` 的块；单次对话里说“别用 teamlead”也会生效。移除 MCP：Codex 用 `codex mcp remove teamlead`，Claude Code 用 `claude mcp remove teamlead`，或直接删掉对应配置。
+
+重启宿主后，直接说目标即可，不必点名 teamlead。`teamlead_run` / `resume` 默认先做一次极短的后端检查，未登录、网关不通或额度用尽时不会创建一个注定失败的 run；可用 `preflight: false` 或 CLI 的 `--no-preflight` 跳过。
+
+### 其他 MCP 宿主 / 手动配置
+
+Cursor 等支持 MCP 的宿主仍可手动添加：
 
 ```json
 {
@@ -140,7 +160,7 @@ $ teamlead resume 20261204T021325-d6ef
 }
 ```
 
-它暴露六个工具：`teamlead_run`、`teamlead_status`、`teamlead_resume`、`teamlead_list`、`teamlead_report`、`teamlead_cancel`。模型可以用 `waitSeconds` 等结果，也可以先拿 `runId` 再回来查。
+它暴露六个工具：`teamlead_run`、`teamlead_status`、`teamlead_resume`、`teamlead_list`、`teamlead_report`、`teamlead_cancel`。模型可以用 `waitSeconds` 等结果，也可以先拿 `runId` 再回来查；已完成的 quick 问答会作为“早期答复”提前返回，不必等最慢的文件任务。
 
 ### 装成 Claude Code 插件
 

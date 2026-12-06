@@ -1,7 +1,7 @@
 {
   "name": "@xiangyixie/teamlead",
   "version": "0.27.15",
-  "description": "组长：把一个目标拆成几条并行的任务线，交给几个子 agent 跑，最后合并成一份报告。装不装宿主都能用。",
+  "description": "给 Codex、Claude Code 等 coding agent 的团队领班：拆解目标、并行执行、验收产物、断点续跑并汇总报告；也可作为 MCP、CLI 或 DSH 插件使用。",
   "author": "Admire (LittleChenLiya)",
   "type": "module",
   "repository": {
@@ -133,6 +133,8 @@
     "lib/ontology.js",
     "lib/ontology/schema.json",
     "lib/agent-cli.js",
+    "lib/worker-preflight.js",
+    "lib/setup.js",
     "lib/standalone.js",
     "lib/mcp-server.js",
     "bin/teamlead.js",
@@ -158,6 +160,7 @@
     "test": "node --test --test-concurrency=2 \"test/*.test.mjs\"",
     "check": "npm test && npm run check-pack",
     "check-pack": "node scripts/check-pack.mjs",
+    "eval:first-run": "node scripts/eval-first-run.mjs",
     "benchmark:parity": "node scripts/benchmark-parity.mjs",
     "test:host-integration": "node --test --test-concurrency=2 test/wizard.test.mjs test/doctor.test.mjs test/host-integrations.test.mjs test/console-integrations.test.mjs test/plan-preview.test.mjs test/automation-rules.test.mjs test/plugin.test.mjs"
   },
@@ -171,6 +174,10 @@
     "subagent",
     "multi-agent",
     "orchestration",
+    "coding-agent",
+    "codex",
+    "claude-code",
+    "mcp",
     "cli"
   ],
   "license": "MIT",

@@ -19,6 +19,9 @@ state/
 # throwaway verification runs (real CLI transcripts, temp workspaces, logs)
 qa/
 
+# local Spec Mode working records; acceptance evidence is summarized in tasks/
+.trae/
+
 # logs and editor/OS noise
 *.log
 # ...except the E2E transcripts: DONE.md cites them as evidence, so they must

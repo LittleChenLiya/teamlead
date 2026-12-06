@@ -20,7 +20,9 @@ const isPlanner = prompt.includes('规划模型')
 const isQuickWorker = prompt.includes('只需要文字答复')
 // A plan with a quick subtask exercises the early-answer path; the default plan
 // stays a single ordinary subtask so the other tests keep their shape.
-const quickPlan = process.env.FAKE_PLAN_QUICK === '1'
+const quickPlan = process.env.FAKE_PLAN_QUICK === '1' || process.env.FAKE_PLAN_MODE === 'quick'
+const planMode = process.env.FAKE_PLAN_MODE ?? ''
+const longReport = `这是一份用于验证文字交付降级的完整答复。\n${'已完成资料整理、关键发现归纳和发布说明草稿。'.repeat(24)}`
 const result = isPlanner
   ? JSON.stringify({
     ambiguities: [],
@@ -35,18 +37,28 @@ const result = isPlanner
           assumptions: [],
         },
       ]
-      : [{
-        id: 'w1',
-        title: '写一句说明',
-        prompt: '只回复一行：子任务已经执行。',
-        dependsOn: [],
-        assumptions: [],
-      }],
+      : planMode === 'multi'
+        ? [
+          { id: 'w1', title: '整理资料', prompt: '只回复一行：资料已经整理。', dependsOn: [], assumptions: [] },
+          { id: 'w2', title: '起草说明', prompt: '只回复一行：说明已经起草。', dependsOn: [], assumptions: [] },
+        ]
+        : [{
+          id: 'w1',
+          title: '写一份报告',
+          prompt: '给出完整报告；如果无法写文件，就把报告正文放在最终消息里。',
+          dependsOn: [],
+          assumptions: [],
+          ...(planMode === 'deliverable'
+            ? { deliverables: [{ path: 'reports/summary.md', kind: 'text', minBytes: 1 }] }
+            : {}),
+        }],
     needsInput: [],
   })
   : isQuickWorker
     ? '快速答复：已经完成。'
-    : '合并结果：子任务已经执行。'
+    : planMode === 'deliverable'
+      ? (process.env.FAKE_REPORT_SHORT === '1' ? '太短，不能代替文件。' : longReport)
+      : '合并结果：子任务已经执行。'
 
 process.stdout.write(JSON.stringify({
   type: 'result',

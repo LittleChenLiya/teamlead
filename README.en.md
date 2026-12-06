@@ -2,17 +2,22 @@
 
 # teamlead
 
-One goal in, several parallel task lines out, one merged report at the end.
+A team lead for Codex, Claude Code and other coding agents: one goal becomes parallel task lines, verified artifacts, resumable runs and one merged report.
 
-It runs with or without a host: a standalone CLI, an MCP server for Claude Code / Cursor, or a DeepSeek Harness plugin. All three share the same engine.
+The same engine ships as the `teamlead` CLI, an MCP server and a DeepSeek Harness plugin. Your agent understands and calls; teamlead schedules, executes and keeps a recoverable record.
 
 [![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
 ```bash
-npx -y @xiangyixie/teamlead run "Group the feedback in feedback.csv into three recurring themes, then write a one-page 0.8.0 release note. Put both in deliverables/"
+# Connect Codex and/or Claude Code: register MCP and the auto-dispatch rules
+npx -y @xiangyixie/teamlead setup --host codex
+npx -y @xiangyixie/teamlead setup --host claude
+
+# Or run a goal directly without a host
+npx -y @xiangyixie/teamlead run "Group feedback.csv into three themes and write a one-page release note into deliverables/" --backend codex
 ```
 
-No host to install and no config file to write. Run `teamlead doctor` once: it prints which command is used and where state lives. Node ≥ 24.9, zero runtime dependencies, state stays local.
+Node ≥ 24.9, zero runtime dependencies, state stays local. `setup` backs up existing files first; add `--dry-run` to preview changes. For a direct run, `teamlead doctor` checks your backend.
 
 <img width="760" alt="One real run in DeepSeek Harness: one goal handed to the superagent, which runs it and returns the summary and artifacts in a session" src="https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif">
 
@@ -128,9 +133,24 @@ $ teamlead resume 20261204T021325-d6ef
 
 The output above is from a real terminal, not edited by hand beyond translating the Chinese report.
 
-## Plug into Claude Code / Cursor (MCP)
+## Connect Codex / Claude Code (MCP)
 
-Add one block to your MCP config and dispatch work from your own conversation:
+One command registers the MCP server and installs the auto-dispatch rules:
+
+```bash
+npx -y @xiangyixie/teamlead setup --host codex --backend codex
+npx -y @xiangyixie/teamlead setup --host claude --backend claude
+```
+
+Options: `--host codex|claude|all`, `--dry-run`, `--no-agents-md`, `--cwd`, `--state-dir`. Codex uses `~/.codex/config.toml` and `AGENTS.md`; Claude Code uses `~/.claude.json` and `~/.claude/CLAUDE.md`. Existing files are backed up, and repeat runs only update teamlead's own block.
+
+Auto-dispatch stays conservative: it starts a run for two or more independent workstreams, cross-file changes or long-running jobs, while a single answer or small edit stays in the current agent. Use `--no-agents-md` to skip the rules, remove the `<!-- teamlead:begin -->` … `<!-- teamlead:end -->` block, or say "do not use teamlead for this request". To unregister MCP: `codex mcp remove teamlead`, `claude mcp remove teamlead`, or delete the config entry.
+
+Restart the host and state the goal directly; naming teamlead is optional. `teamlead_run` / `resume` first sends a very short backend probe by default. Known login, gateway or quota failures stop before creating a doomed run; skip with `preflight: false` or CLI `--no-preflight`.
+
+### Other MCP hosts / manual config
+
+Cursor and other MCP hosts can add the server manually:
 
 ```json
 {
@@ -140,7 +160,7 @@ Add one block to your MCP config and dispatch work from your own conversation:
 }
 ```
 
-Six tools are exposed: `teamlead_run`, `teamlead_status`, `teamlead_resume`, `teamlead_list`, `teamlead_report`, `teamlead_cancel`. A model can pass `waitSeconds` to wait for a result, or take the `runId` and check back later.
+Six tools are exposed: `teamlead_run`, `teamlead_status`, `teamlead_resume`, `teamlead_list`, `teamlead_report`, `teamlead_cancel`. A model can pass `waitSeconds` to wait for a result, or take the `runId` and check back later. Completed quick answers arrive as early answers while slower file tasks are still running.
 
 ### Install as a Claude Code plugin
 

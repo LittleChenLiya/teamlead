@@ -6,9 +6,12 @@ import {
   MCP_PROTOCOL_VERSIONS,
   MCP_TOOL_NAMES,
   createMcpServer,
+  createToolHandlers,
   renderRunText,
   serveStdio,
 } from '../lib/mcp-server.js'
+
+const noPreflight = async () => ({ ok: true })
 
 /**
  * A runtime with the same five methods the standalone runtime exposes. The
@@ -84,7 +87,7 @@ test('initialize echoes a supported protocol version and advertises tools', asyn
 })
 
 test('tools/list names every runtime tool and every schema says it takes an object', async () => {
-  const server = createMcpServer({ runtime: fakeRuntime() })
+  const server = createMcpServer({ preflight: noPreflight, runtime: fakeRuntime() })
   const response = await server.handle(rpc('tools/list'))
   assert.deepEqual(response.result.tools.map(tool => tool.name), [...MCP_TOOL_NAMES])
   for (const tool of response.result.tools) {
@@ -97,7 +100,7 @@ test('tools/list names every runtime tool and every schema says it takes an obje
 
 test('teamlead_run starts a run and returns the report when it is already finished', async () => {
   const runtime = fakeRuntime()
-  const server = createMcpServer({ runtime })
+  const server = createMcpServer({ preflight: noPreflight, runtime })
   const response = await server.handle(rpc('tools/call', {
     name: 'teamlead_run',
     arguments: { goal: '把反馈归成三类', maxSubtasks: 3 },
@@ -111,7 +114,7 @@ test('teamlead_run starts a run and returns the report when it is already finish
 
 test('teamlead_run waits only when waitSeconds is a positive number', async () => {
   const runtime = fakeRuntime()
-  const server = createMcpServer({ runtime })
+  const server = createMcpServer({ preflight: noPreflight, runtime })
   await server.handle(rpc('tools/call', {
     name: 'teamlead_run',
     arguments: { goal: '等一会儿', waitSeconds: 30 },
@@ -121,7 +124,7 @@ test('teamlead_run waits only when waitSeconds is a positive number', async () =
 
 test('teamlead_status passes the wait and renders subtask failures', async () => {
   const runtime = fakeRuntime()
-  const server = createMcpServer({ runtime })
+  const server = createMcpServer({ preflight: noPreflight, runtime })
   const response = await server.handle(rpc('tools/call', {
     name: 'teamlead_status',
     arguments: { runId: 'run-1', waitSeconds: 5 },
@@ -133,7 +136,7 @@ test('teamlead_status passes the wait and renders subtask failures', async () =>
 
 test('teamlead_resume adopts an interrupted run and can wait for it', async () => {
   const runtime = fakeRuntime()
-  const server = createMcpServer({ runtime })
+  const server = createMcpServer({ preflight: noPreflight, runtime })
   const response = await server.handle(rpc('tools/call', {
     name: 'teamlead_resume',
     arguments: { runId: 'run-1', waitSeconds: 60 },
@@ -144,7 +147,7 @@ test('teamlead_resume adopts an interrupted run and can wait for it', async () =
 })
 
 test('teamlead_list counts finished subtasks per run', async () => {
-  const server = createMcpServer({ runtime: fakeRuntime() })
+  const server = createMcpServer({ preflight: noPreflight, runtime: fakeRuntime() })
   const response = await server.handle(rpc('tools/call', {
     name: 'teamlead_list',
     arguments: { limit: 5 },
@@ -154,7 +157,7 @@ test('teamlead_list counts finished subtasks per run', async () => {
 })
 
 test('teamlead_report returns the merged report or says there is none', async () => {
-  const server = createMcpServer({ runtime: fakeRuntime({ report: null }) })
+  const server = createMcpServer({ preflight: noPreflight, runtime: fakeRuntime({ report: null }) })
   const response = await server.handle(rpc('tools/call', {
     name: 'teamlead_report',
     arguments: { runId: 'run-1' },
@@ -163,14 +166,14 @@ test('teamlead_report returns the merged report or says there is none', async ()
 })
 
 test('an unknown tool is a protocol error, not a tool result', async () => {
-  const server = createMcpServer({ runtime: fakeRuntime() })
+  const server = createMcpServer({ preflight: noPreflight, runtime: fakeRuntime() })
   const response = await server.handle(rpc('tools/call', { name: 'teamlead_nope', arguments: {} }))
   assert.equal(response.error.code, -32602)
   assert.match(response.error.message, /teamlead_nope/u)
 })
 
 test('a runtime failure becomes a tool result with isError, so the caller can read it', async () => {
-  const server = createMcpServer({ runtime: fakeRuntime() })
+  const server = createMcpServer({ preflight: noPreflight, runtime: fakeRuntime() })
   const missing = await server.handle(rpc('tools/call', {
     name: 'teamlead_status',
     arguments: { runId: 'run-missing' },
@@ -184,7 +187,7 @@ test('a runtime failure becomes a tool result with isError, so the caller can re
 })
 
 test('notifications get no response, and unknown methods are reported', async () => {
-  const server = createMcpServer({ runtime: fakeRuntime() })
+  const server = createMcpServer({ preflight: noPreflight, runtime: fakeRuntime() })
   assert.equal(await server.handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), null)
   assert.equal(await server.handle({ jsonrpc: '2.0', method: 'notifications/whatever' }), null)
   const ping = await server.handle(rpc('ping'))
@@ -198,7 +201,7 @@ test('serveStdio answers newline-delimited requests and survives a broken line',
   const output = new PassThrough()
   const chunks = []
   output.on('data', chunk => chunks.push(chunk.toString('utf8')))
-  const server = serveStdio({ runtime: fakeRuntime(), input, output })
+  const server = serveStdio({ runtime: fakeRuntime(), input, output, preflight: noPreflight })
 
   input.write(`${JSON.stringify(rpc('initialize', { protocolVersion: MCP_PROTOCOL_VERSIONS[0] }))}\n`)
   input.write('this is not json\n')
@@ -227,6 +230,84 @@ test('serveStdio answers newline-delimited requests and survives a broken line',
   })
   const listed = messages.find(message => message.id === 2)
   assert.match(listed.result.content[0].text, /run-1/u)
+})
+
+test('preflight blocks run and resume before any work is created, with an actionable result', async () => {
+  for (const tool of ['teamlead_run', 'teamlead_resume']) {
+    const runtime = fakeRuntime()
+    const verdict = {
+      ok: false,
+      kind: 'auth',
+      reason: '子 agent 没有登录，或登录已失效',
+      hint: '在终端运行 claude 完成登录。',
+      diagnostic: '401 Unauthorized',
+    }
+    const handlers = createToolHandlers(runtime, { preflight: async () => verdict })
+    const args = tool === 'teamlead_run' ? { goal: '写说明' } : { runId: 'run-1' }
+    const result = await handlers[tool](args)
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /启动前检查未通过/u)
+    assert.match(result.content[0].text, /claude 完成登录/u)
+    assert.equal(result.structuredContent.preflight.kind, 'auth')
+    assert.equal(runtime.calls.some(call => call[0] === 'start' || call[0] === 'resume'), false)
+  }
+})
+
+test('preflight can be skipped and an unknown verdict only warns', async () => {
+  for (const [verdict, expectedWarning] of [
+    [{ ok: true }, false],
+    [{ ok: null, diagnostic: 'strange output' }, true],
+  ]) {
+    const runtime = fakeRuntime()
+    const handlers = createToolHandlers(runtime, { preflight: async () => verdict })
+    const result = await handlers.teamlead_run({ goal: '继续' })
+    assert.ok(runtime.calls.some(call => call[0] === 'start'))
+    assert.equal(result.structuredContent.warnings?.length === 1, expectedWarning)
+  }
+
+  let probes = 0
+  const runtime = fakeRuntime()
+  const handlers = createToolHandlers(runtime, { preflight: async () => { probes += 1; return { ok: false } } })
+  await handlers.teamlead_run({ goal: '跳过', preflight: false })
+  assert.equal(probes, 0)
+  assert.ok(runtime.calls.some(call => call[0] === 'start'))
+})
+
+test('status and run expose only completed quick answers, before the merged report', async () => {
+  const runtime = fakeRuntime()
+  runtime.status = async () => ({
+    id: 'run-1',
+    status: 'running',
+    goal: '两个问题',
+    subtasks: [
+      { key: 'w1', index: 1, title: '直接回答', status: 'completed', quick: true, result: '快速答案' },
+      { key: 'w2', index: 2, title: '写文件', status: 'running', quick: false },
+    ],
+  })
+  const handlers = createToolHandlers(runtime, { preflight: noPreflight })
+  const status = await handlers.teamlead_status({ runId: 'run-1' })
+  assert.deepEqual(status.structuredContent.earlyAnswers, [{
+    key: 'w1', index: 1, title: '直接回答', result: '快速答案',
+  }])
+  assert.match(status.content[0].text, /早期答复/u)
+  assert.match(status.content[0].text, /快速答案/u)
+  assert.doesNotMatch(status.content[0].text, /合并报告正文/u)
+
+  runtime.status = async () => ({
+    id: 'run-1',
+    status: 'completed',
+    subtasks: [
+      { key: 'w1', index: 1, title: '直接回答', status: 'completed', quick: true, result: '快速答案' },
+      { key: 'w2', index: 2, title: '写文件', status: 'completed', result: '普通结果' },
+    ],
+  })
+  const finished = await handlers.teamlead_run({ goal: '两个问题' })
+  assert.equal(finished.structuredContent.earlyAnswers.length, 1)
+  assert.ok(finished.content[0].text.indexOf('快速答案') < finished.content[0].text.indexOf('合并报告正文'))
+
+  runtime.status = async () => ({ id: 'run-1', status: 'running', subtasks: [] })
+  const empty = await handlers.teamlead_status({ runId: 'run-1' })
+  assert.deepEqual(empty.structuredContent.earlyAnswers, [])
 })
 
 test('renderRunText tells a caller how to keep waiting for an active run', () => {

@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { resolveConfig } from '../lib/index.js'
 import { serveStdio } from '../lib/mcp-server.js'
 import { createStandaloneRuntime } from '../lib/standalone.js'
+import { hasCustomAgentCommand } from '../lib/worker-preflight.js'
 
 const USAGE = `用法：teamlead-mcp [选项]
 
@@ -24,6 +25,7 @@ const USAGE = `用法：teamlead-mcp [选项]
   --state-dir <目录>  运行状态存哪（默认 ~/.teamlead/state）
   --model <名字>      记录在用量里，不传给命令本身
   --max-subtasks <n>  最多拆几个子任务
+  --no-preflight      不在 teamlead_run / resume 前检查子 agent 连通性
   -h, --help          打印这段说明
 
 Claude Code 的配置示例（~/.claude.json 或项目的 .mcp.json）：
@@ -41,6 +43,7 @@ export function parseMcpArgs(argv) {
     stateDir: null,
     model: null,
     maxSubtasks: null,
+    preflight: true,
     help: false,
   }
   const rest = [...argv]
@@ -52,6 +55,7 @@ export function parseMcpArgs(argv) {
   while (rest.length > 0) {
     const arg = rest.shift()
     if (arg === '-h' || arg === '--help') options.help = true
+    else if (arg === '--no-preflight') options.preflight = false
     else if (arg === '--backend') options.backend = take('--backend')
     else if (arg === '--agent-command') options.agentCommand = take('--agent-command')
     else if (arg === '--cwd') options.cwd = take('--cwd')
@@ -121,6 +125,18 @@ export async function runMcp(argv = [], {
     output: stdout,
     serverInfo: { name: 'teamlead', version: await readVersion() },
     log,
+    // A custom command has no named login/gateway to diagnose; let the run itself
+    // surface failures there, matching the CLI's --agent-command behaviour.
+    preflight: options.preflight && !hasCustomAgentCommand({
+      backend: options.backend,
+      agentCommand: options.agentCommand,
+      env: process.env,
+    }) ? undefined : async () => ({ ok: true }),
+    preflightOptions: {
+      backend: options.backend ?? null,
+      cwd: path.resolve(options.cwd ?? process.cwd()),
+      log,
+    },
   })
   await new Promise(resolve => {
     stdin.once('end', resolve)
