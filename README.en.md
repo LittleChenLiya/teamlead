@@ -150,6 +150,17 @@ Auto-dispatch stays conservative: it starts a run for two or more independent wo
 
 Restart the host and state the goal directly; naming teamlead is optional. `teamlead_run` / `resume` first sends a very short backend probe by default. Known login, gateway or quota failures stop before creating a doomed run; skip with `preflight: false` or CLI `--no-preflight`.
 
+Real host acceptance requires a logged-in host CLI and model quota, and is intentionally not part of `npm test`:
+
+```bash
+npm run acceptance:host-mcp -- --host codex --mode run
+npm run acceptance:host-mcp -- --host claude --mode list
+```
+
+The script records setup idempotence/backups, the MCP stdio handshake, an actual host tool call, and a real worker run separately. Codex gets a temporary `CODEX_HOME`; its copied auth file is deleted afterwards. Claude gets a temporary strict MCP config and isolated setup HOME, leaving the real `~/.claude.json` untouched. `--mode list` only calls `teamlead_list`; `--mode run` also starts a real run with at least two subtasks through the host, calls `teamlead_status`, and verifies `hello.txt`. Evidence is retained under the system temp directory by default, and any failed layer makes the command exit non-zero. When Claude is logged out, setup/handshake may pass while the host tool call remains explicitly blocked; that is not an end-to-end pass.
+
+On Windows headless Codex, a tool call can stop at `user cancelled MCP tool call` unless an approval policy is selected. The acceptance command uses `--dangerously-bypass-approvals-and-sandbox` for this purpose; use it only in the disposable workspace. Manual automation needs the same flag or an equivalent explicit approval policy.
+
 ### Other MCP hosts / manual config
 
 Cursor and other MCP hosts can add the server manually:

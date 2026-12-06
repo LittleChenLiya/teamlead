@@ -1,0 +1,137 @@
+/** Pure evidence parsing/validation helpers for acceptance-host-mcp.mjs. */
+
+function textContent(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.map(block => {
+    if (typeof block === 'string') return block
+    if (block?.type === 'text') return block.text ?? ''
+    return ''
+  }).join('\n')
+}
+
+export function callText(call) {
+  return textContent(call?.result?.content)
+}
+
+export function runIdFromCall(call) {
+  const structured = call?.result?.structured_content?.run
+    ?? call?.result?.structuredContent?.run
+    ?? null
+  if (structured?.id) return structured.id
+  return /run\s+([A-Za-z0-9._-]+)/u.exec(callText(call))?.[1] ?? null
+}
+
+/** Parse only completed Codex MCP events; started events are not evidence. */
+function parseCodex(events) {
+  const calls = []
+  for (const event of events) {
+    const item = event?.type === 'item.completed' ? event.item : null
+    if (item?.type !== 'mcp_tool_call' || item.server !== 'teamlead') continue
+    calls.push({
+      id: item.id ?? item.call_id ?? null,
+      tool: item.tool,
+      arguments: item.arguments ?? {},
+      status: item.status ?? (item.error ? 'failed' : 'completed'),
+      error: item.error ?? null,
+      result: item.result ?? null,
+    })
+  }
+  return calls
+}
+
+/**
+ * Match Claude tool_use requests to tool_result blocks by id. A request alone
+ * is pending, never a successful call. Output must use stream-json so both
+ * sides are present.
+ */
+function parseClaude(events) {
+  const requests = new Map()
+  const results = new Map()
+  for (const event of events) {
+    const content = event?.message?.content ?? event?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (block?.type === 'tool_use' && typeof block.name === 'string'
+        && block.name.startsWith('mcp__teamlead__')) {
+        requests.set(block.id, {
+          id: block.id,
+          tool: block.name.replace('mcp__teamlead__', ''),
+          arguments: block.input ?? {},
+          status: 'pending',
+          error: null,
+          result: null,
+        })
+      }
+      if (block?.type === 'tool_result' && block.tool_use_id) {
+        results.set(block.tool_use_id, block)
+      }
+    }
+  }
+  for (const [id, call] of requests) {
+    const result = results.get(id)
+    if (!result) {
+      call.error = 'no matching tool_result'
+      continue
+    }
+    const failed = Boolean(result.is_error)
+    call.status = failed ? 'failed' : 'completed'
+    call.error = failed ? textContent(result.content).slice(-1000) || 'tool returned is_error' : null
+    call.result = {
+      content: result.content ?? [],
+      isError: failed,
+      ...(result.structuredContent ? { structuredContent: result.structuredContent } : {}),
+    }
+  }
+  return [...requests.values()]
+}
+
+export function parseHostToolCalls(host, stdout) {
+  const events = []
+  for (const line of String(stdout ?? '').split(/\r?\n/u)) {
+    if (!line.trim().startsWith('{')) continue
+    try { events.push(JSON.parse(line)) } catch { /* CLI logs are not JSONL events */ }
+  }
+  return host === 'codex' ? parseCodex(events) : parseClaude(events)
+}
+
+export function isSuccessfulCall(call) {
+  return call?.status === 'completed'
+    && !call.error
+    && !call.result?.isError
+    && call.result != null
+}
+
+export function hostProcessSucceeded(result) {
+  return result?.code === 0 && !result.error && !result.timedOut && !result.signal
+}
+
+/** A status read must refer to the same run and carry proof of its state. */
+export function validateStatusCall(call, runId) {
+  if (!isSuccessfulCall(call)) return { ok: false, reason: 'status tool did not succeed' }
+  if (call.arguments?.runId !== runId) return { ok: false, reason: 'status call used a different runId' }
+  const structured = call.result?.structured_content?.run
+    ?? call.result?.structuredContent?.run
+    ?? null
+  if (structured) {
+    if (structured.id !== runId) return { ok: false, reason: 'status result belongs to another run' }
+    if (structured.status !== 'completed') return { ok: false, reason: `status result is ${structured.status}` }
+    return { ok: true }
+  }
+  const text = callText(call)
+  const escaped = runId.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  if (!new RegExp(`run\\s+${escaped}\\s+completed`, 'u').test(text)) {
+    return { ok: false, reason: 'status result does not confirm this completed run' }
+  }
+  return { ok: true }
+}
+
+/** Remove credentials from logs and assertion errors before they are saved. */
+export function redactEvidence(text) {
+  return String(text ?? '')
+    .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s"']+/giu, '$1<redacted>')
+    .replace(/("[^"]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|secret|password)[^"]*"\s*:\s*")[^"]*"/giu, '$1<redacted>"')
+    .replace(/([A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET|PASSWORD)[A-Z0-9_]*\s*=\s*)[^\s"']+/gu, '$1<redacted>')
+    .replace(/(\b[A-Za-z0-9_.-]*(?:api[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|secret|password)[A-Za-z0-9_.-]*\s*=\s*)("(?:\\.|[^"])*"|'[^']*'|[^\s#]+)/giu, '$1"<redacted>"')
+    .replace(/(\b[A-Za-z0-9_.-]*(?:api|auth|access|refresh)[_-]?(?:key|token|secret|password)[A-Za-z0-9_.-]*\s*=\s*)("(?:\\.|[^"])*"|'[^']*'|[^\s#]+)/giu, '$1"<redacted>"')
+}

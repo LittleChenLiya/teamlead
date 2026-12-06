@@ -150,6 +150,17 @@ npx -y @xiangyixie/teamlead setup --host claude --backend claude
 
 重启宿主后，直接说目标即可，不必点名 teamlead。`teamlead_run` / `resume` 默认先做一次极短的后端检查，未登录、网关不通或额度用尽时不会创建一个注定失败的 run；可用 `preflight: false` 或 CLI 的 `--no-preflight` 跳过。
 
+真实宿主验收（需要已登录的宿主 CLI 和模型额度，不会并入 `npm test`）：
+
+```bash
+npm run acceptance:host-mcp -- --host codex --mode run
+npm run acceptance:host-mcp -- --host claude --mode list
+```
+
+脚本分别记录 setup 幂等与备份、MCP stdio 握手、宿主实际工具调用和真实子代理 run。Codex 使用临时 `CODEX_HOME`，复制的认证文件在结束后删除；Claude 使用临时 strict MCP 配置和隔离的 setup HOME，不改真实 `~/.claude.json`。`--mode list` 只验证 `teamlead_list`，`--mode run` 还会通过宿主启动一个至少两个子任务的真实 run、调用 `teamlead_status` 并核对 `hello.txt`。证据默认保留在系统临时目录；任一层未通过时退出码非零。未登录时，setup/握手可能通过，但宿主工具调用会明确标为 blocked，不能算作端到端成功。
+
+Windows 非交互运行 Codex 时，如工具调用停在 `user cancelled MCP tool call`，验收命令会使用 `--dangerously-bypass-approvals-and-sandbox`；只应在一次性隔离工作区使用。手工自动化也需显式选择该参数或等效的审批策略。
+
 ### 其他 MCP 宿主 / 手动配置
 
 Cursor 等支持 MCP 的宿主仍可手动添加：
