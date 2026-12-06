@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { AGENT_PRESETS, parseEnvAssignments, resolveAgentPreset } from '../lib/agent-cli.js'
+import { AGENT_PRESETS, createAgentCli, parseEnvAssignments, resolveAgentPreset } from '../lib/agent-cli.js'
 import { resolveConfig } from '../lib/index.js'
 import { TERMINAL_STATUSES } from '../lib/store.js'
 import { createStandaloneRuntime, resolveStandaloneStateDir } from '../lib/standalone.js'
@@ -37,11 +37,18 @@ run 的选项：
   --model <名字>      记录在用量里，不传给命令本身
   --max-subtasks <n>  最多拆几个子任务
   --wait <秒>         等待上限（默认 3600）
+  --no-preflight      跳过启动前的子 agent 连通性检查
   --json              输出运行记录本身，方便脚本处理
 
-说明：子 agent 的输出会写进状态目录；报告正文在运行记录里，也能用 report 单独取。`
+说明：子 agent 的输出会写进状态目录；报告正文在运行记录里，也能用 report 单独取。
+标了 quick 的子任务完成后会先打印早期答复，合并报告在结束时打印。`
 
 const DEFAULT_WAIT_SECONDS = 3600
+/** How often the CLI looks for a finished quick subtask while it waits. */
+const EARLY_POLL_SECONDS = 5
+/** The probe answer is one word; a slow model is still worth waiting for. */
+const PREFLIGHT_TIMEOUT_MS = 90 * 1000
+const PREFLIGHT_PROMPT = '这是一次连通性检查。请只回复 OK 两个字符，不要调用工具，不要读写文件。'
 
 function valueOf(argv, index, flag) {
   const value = argv[index]
@@ -66,6 +73,7 @@ export function parseArgs(argv) {
     model: null,
     maxSubtasks: null,
     waitSeconds: DEFAULT_WAIT_SECONDS,
+    preflight: true,
     json: false,
     help: false,
   }
@@ -78,6 +86,10 @@ export function parseArgs(argv) {
     }
     if (arg === '--json') {
       options.json = true
+      continue
+    }
+    if (arg === '--no-preflight') {
+      options.preflight = false
       continue
     }
     if (arg === '--backend') {
@@ -161,6 +173,115 @@ function terminalExitCode(status) {
   return 1
 }
 
+/** Actionable first step per backend when the probe fails. */
+const BACKEND_FIXES = {
+  claude: '在终端运行 claude 完成登录，或设置 ANTHROPIC_API_KEY 后重试。',
+  codex: '先打开 Codex++ 客户端并保持运行（它提供本地网关），或运行 codex login 登录。',
+  opencode: '运行 opencode auth login 登录；免费额度用尽时等额度恢复，或换 --backend codex。',
+}
+
+/**
+ * The failures worth stopping for, matched on what the CLI prints.
+ *
+ * Ordered by what the message is about: a 502 that also says "forbidden" is a
+ * gateway problem, not a bad credential. Anything unmatched is a guess, and a
+ * guess must not stop a run that might work.
+ */
+const FAILURE_PATTERNS = [
+  {
+    kind: 'missing',
+    pattern: /cannot run|not found|enoent|not recognized|不是内部或外部命令|无法将/u,
+    reason: '找不到子 agent 命令',
+  },
+  {
+    kind: 'gateway',
+    pattern: /\b50[234]\b|upstream|bad gateway|econnrefused|connection refused|fetch failed|network error|socket hang up|econnreset/u,
+    reason: '连不上子 agent 的模型网关',
+  },
+  {
+    kind: 'auth',
+    pattern: /\b40[13]\b|unauthorized|forbidden|not logged ?in|not authenticated|authentication|invalid api key|login required|please log ?in/u,
+    reason: '子 agent 没有登录，或登录已失效',
+  },
+  {
+    kind: 'quota',
+    pattern: /quota|usage limit|rate limit|\b429\b|insufficient|exceeded your/u,
+    reason: '子 agent 的额度用完了',
+  },
+]
+
+/**
+ * Classify a child's failure text into a cause a user can act on.
+ *
+ * @param {string} diagnostic - what the backend printed.
+ * @returns {{ kind: string, reason: string } | null} cause, or null when unknown.
+ */
+export function classifyWorkerFailure(diagnostic) {
+  const text = String(diagnostic ?? '').toLowerCase()
+  if (!text) return null
+  for (const entry of FAILURE_PATTERNS) {
+    if (entry.pattern.test(text)) return { kind: entry.kind, reason: entry.reason }
+  }
+  return null
+}
+
+function backendHint(backend) {
+  const known = backend && Object.hasOwn(AGENT_PRESETS, backend) ? backend : null
+  return BACKEND_FIXES[known] ?? '运行 teamlead doctor 查看可用的子 agent 命令，用 --backend 指定一个。'
+}
+
+/**
+ * Ask the backend one tiny question before a run is created.
+ *
+ * A missing login, a closed gateway, or an exhausted quota otherwise surfaces
+ * five minutes into a run as a failed subtask. The probe costs one short model
+ * call; a probe that times out or fails for an unknown reason only warns,
+ * because an unreadable failure is not proof the run would fail.
+ *
+ * @param {object} [options]
+ * @param {string | null} [options.backend] - named backend to probe.
+ * @param {object} [options.preset] - backend descriptor instead of a name; used by tests.
+ * @param {NodeJS.ProcessEnv} [options.env] - environment the child inherits.
+ * @param {string} [options.cwd] - directory the probe child starts in.
+ * @param {number} [options.timeoutMs] - probe timeout.
+ * @param {(message: string) => void} [options.log]
+ * @returns {Promise<{ ok: true } | { ok: false, kind: string, reason: string, hint: string, diagnostic: string } | { ok: null, diagnostic: string }>}
+ */
+export async function preflightWorker(options = {}) {
+  const env = options.env ?? process.env
+  const cwd = options.cwd ?? process.cwd()
+  let agent
+  try {
+    agent = createAgentCli({
+      backend: options.backend ?? null,
+      preset: options.preset,
+      env,
+      cwd,
+      timeoutMs: options.timeoutMs ?? PREFLIGHT_TIMEOUT_MS,
+      log: options.log,
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      kind: 'missing',
+      reason: error?.message ?? String(error),
+      hint: backendHint(options.backend ?? null),
+      diagnostic: '',
+    }
+  }
+  const handle = await agent.spawnChild({ prompt: PREFLIGHT_PROMPT, label: 'preflight', cwd })
+  try {
+    const result = await handle.result
+    if (result.stopReason === 'completed') return { ok: true }
+    const diagnostic = String(result.diagnostic ?? '').trim().slice(0, 200)
+    const failure = classifyWorkerFailure(diagnostic)
+    if (!failure) return { ok: null, diagnostic }
+    return { ok: false, ...failure, hint: backendHint(options.backend ?? null), diagnostic }
+  } finally {
+    await handle.dispose()
+  }
+}
+
 async function waitForTerminal(runtime, runId, seconds) {
   let run = await runtime.status(runId, seconds)
   // `status` also waits when the run is already terminal, so a short recheck is
@@ -168,6 +289,38 @@ async function waitForTerminal(runtime, runId, seconds) {
   if (!TERMINAL_STATUSES.has(run.status)) {
     run = await runtime.status(runId, 0)
   }
+  return run
+}
+
+/**
+ * Wait for the end of a run, printing each quick subtask as it finishes.
+ *
+ * A quick subtask is the answer to a direct question, so waiting for the merged
+ * report hides it behind the slowest file-writing worker. The status poll is
+ * the same one `status` uses; only the printing is new.
+ */
+async function waitForTerminalStreaming(runtime, runId, seconds) {
+  const deadline = Date.now() + Math.max(0, seconds) * 1000
+  const shown = new Set()
+  const showQuick = run => {
+    for (const subtask of run?.subtasks ?? []) {
+      if (!subtask.quick || subtask.status !== 'completed' || !subtask.result) continue
+      const key = subtask.key ?? `w${subtask.index}`
+      if (shown.has(key)) continue
+      shown.add(key)
+      process.stdout.write(`\n[teamlead] 早期答复 · ${subtask.title}\n${subtask.result}\n`)
+    }
+  }
+  let run = await runtime.status(runId, 0)
+  while (!TERMINAL_STATUSES.has(run.status)) {
+    const remaining = Math.ceil((deadline - Date.now()) / 1000)
+    if (remaining <= 0) break
+    run = await runtime.status(runId, Math.min(EARLY_POLL_SECONDS, remaining))
+    showQuick(run)
+  }
+  // A run can finish between two polls; showing the answer from the final read
+  // is better than dropping it just because the last tick came too late.
+  showQuick(run)
   return run
 }
 
@@ -189,6 +342,29 @@ async function main(argv) {
     throw new UsageError(error.message)
   }
 
+  const env = { ...process.env, ...agentEnv }
+  // A custom command is written by hand and its failure text is unreadable, so
+  // it is probed only by the run itself; a named backend is what has a login to
+  // check and a gateway that can be closed.
+  if ((options.command === 'run' || options.command === 'resume')
+    && options.preflight && !options.agentCommand) {
+    const verdict = await preflightWorker({
+      backend: options.backend,
+      env,
+      cwd: path.resolve(options.cwd ?? process.cwd()),
+      log: message => process.stderr.write(`[teamlead] ${message}\n`),
+    })
+    if (verdict.ok === false) {
+      process.stderr.write(`[teamlead] 子 agent 预检失败：${verdict.reason}\n`)
+      process.stderr.write(`[teamlead] ${verdict.hint}\n`)
+      process.stderr.write('[teamlead] 修好后重试；不想检查就加 --no-preflight。\n')
+      return 1
+    }
+    if (verdict.ok === null) {
+      process.stderr.write(`[teamlead] 预检没有得到明确结果（${verdict.diagnostic}），继续尝试。\n`)
+    }
+  }
+
   const runtime = await createStandaloneRuntime({
     config: resolveConfig({ ...(options.maxSubtasks ? { maxSubtasks: options.maxSubtasks } : {}) }),
     stateDir: options.stateDir ?? undefined,
@@ -196,7 +372,7 @@ async function main(argv) {
     backend: options.backend ?? undefined,
     commandLine: options.agentCommand ?? undefined,
     model: options.model ?? undefined,
-    env: { ...process.env, ...agentEnv },
+    env,
     log: message => process.stderr.write(`[teamlead] ${message}\n`),
   }).init()
 
@@ -206,7 +382,10 @@ async function main(argv) {
       ...(options.maxSubtasks ? { overrides: { maxSubtasks: options.maxSubtasks } } : {}),
     })
     process.stderr.write(`[teamlead] 已开始 ${started.id}\n`)
-    const run = await waitForTerminal(runtime, started.id, options.waitSeconds)
+    // JSON output is parsed by scripts, so the early answers must not join it.
+    const run = options.json || options.waitSeconds <= 0
+      ? await waitForTerminal(runtime, started.id, options.waitSeconds)
+      : await waitForTerminalStreaming(runtime, started.id, options.waitSeconds)
     return printRun(runtime, run, options)
   }
 

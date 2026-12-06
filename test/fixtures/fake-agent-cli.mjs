@@ -17,19 +17,36 @@ if (Number.isFinite(hangMs) && hangMs > 0) {
 }
 
 const isPlanner = prompt.includes('规划模型')
+const isQuickWorker = prompt.includes('只需要文字答复')
+// A plan with a quick subtask exercises the early-answer path; the default plan
+// stays a single ordinary subtask so the other tests keep their shape.
+const quickPlan = process.env.FAKE_PLAN_QUICK === '1'
 const result = isPlanner
   ? JSON.stringify({
     ambiguities: [],
-    subtasks: [{
-      id: 'w1',
-      title: '写一句说明',
-      prompt: '只回复一行：子任务已经执行。',
-      dependsOn: [],
-      assumptions: [],
-    }],
+    subtasks: quickPlan
+      ? [
+        { id: 'w1', title: '直接回答', prompt: '只回复一行：快速答复。', quick: true, dependsOn: [], assumptions: [] },
+        {
+          id: 'w2',
+          title: '写一句说明',
+          prompt: '只回复一行：子任务已经执行。',
+          dependsOn: ['w1'],
+          assumptions: [],
+        },
+      ]
+      : [{
+        id: 'w1',
+        title: '写一句说明',
+        prompt: '只回复一行：子任务已经执行。',
+        dependsOn: [],
+        assumptions: [],
+      }],
     needsInput: [],
   })
-  : '合并结果：子任务已经执行。'
+  : isQuickWorker
+    ? '快速答复：已经完成。'
+    : '合并结果：子任务已经执行。'
 
 process.stdout.write(JSON.stringify({
   type: 'result',

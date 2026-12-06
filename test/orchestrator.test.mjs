@@ -832,6 +832,94 @@ test('a declared deliverable that was never written fails the subtask', async ()
   assert.match(finished.subtasks[0].error ?? '', /is missing/)
 })
 
+test('a substantial reply covers a text deliverable the worker never wrote', async () => {
+  const cwd = await workspaceDir()
+  const body = `# 报告\n\n${'结论：一切正常，没有未解决事项。'.repeat(40)}`
+  const { spawnChild } = makeSpawner(async spec => {
+    if (spec.label === '超级智能体-规划') {
+      return completed(planWith({ path: 'reports/summary.md', kind: 'text' }))
+    }
+    return completed(body)
+  })
+  const { orchestrator } = orchestratorWith({ spawner: { spawnChild }, cwd })
+
+  const run = await orchestrator.start({ goal: '写一份报告', parentSessionId: parent.id, parent })
+  const finished = await orchestrator.status(run.id, 10)
+
+  // The planner declared a file the worker never wrote, but the reply itself is
+  // the report. Retrying cannot produce the file, so the subtask is accepted.
+  assert.equal(finished.status, 'completed', finished.error ?? '')
+  assert.equal(finished.subtasks[0].status, 'completed')
+  assert.equal(finished.subtasks[0].deliverableCheck.waived, 1)
+  assert.equal(finished.subtasks[0].deliverableCheck.failed, 0)
+  assert.equal(finished.subtasks[0].deliverables[0].status, 'waived')
+})
+
+test('a long reply does not excuse a missing image deliverable', async () => {
+  const cwd = await workspaceDir()
+  const body = `# 报告\n\n${'结论：一切正常。'.repeat(60)}`
+  const { spawnChild } = makeSpawner(async spec => {
+    if (spec.label === '超级智能体-规划') {
+      return completed(planWith({ path: 'shot.png', kind: 'image' }))
+    }
+    return completed(body)
+  })
+  const { orchestrator } = orchestratorWith({ spawner: { spawnChild }, cwd })
+
+  const run = await orchestrator.start({ goal: '截图', parentSessionId: parent.id, parent })
+  const finished = await orchestrator.status(run.id, 10)
+
+  assert.equal(finished.status, 'failed')
+  assert.equal(finished.subtasks[0].status, 'failed')
+  assert.equal(finished.subtasks[0].deliverables[0].code, 'missing')
+})
+
+test('quick subtasks run together and are asked for text only', async () => {
+  const plan = JSON.stringify({
+    subtasks: [
+      {
+        id: 'w1',
+        title: 'Quick A',
+        prompt: 'answer A',
+        quick: true,
+        requires: ['shell'],
+        deliverables: [{ path: 'a.md' }],
+      },
+      { id: 'w2', title: 'Quick B', prompt: 'answer B', quick: true },
+    ],
+  })
+  // Both quick children must be in flight before either is allowed to answer:
+  // the plan has one parallel slot and neither declares a file, so only the
+  // quick rule can start them together.
+  let started = 0
+  let release
+  const barrier = new Promise(resolve => { release = resolve })
+  const { spawnChild, calls } = makeSpawner(async spec => {
+    if (spec.label === '超级智能体-规划') return completed(plan)
+    if (spec.label === '超级智能体-汇总') return completed('merged')
+    started += 1
+    if (started === 2) release()
+    await barrier
+    return completed(`quick answer ${spec.subtaskId}`)
+  })
+  const { orchestrator } = orchestratorWith({ spawner: { spawnChild }, config: { maxParallel: 1 } })
+
+  const run = await orchestrator.start({ goal: '两个快速问题', parentSessionId: parent.id, parent })
+  const finished = await orchestrator.status(run.id, 10)
+
+  assert.equal(finished.status, 'completed', finished.error ?? '')
+  assert.equal(started, 2)
+  assert.ok(finished.subtasks.every(item => item.quick))
+  // A quick task writes nothing and needs no tools, so a plan that claimed
+  // either is corrected instead of reserving a file or blocking preflight.
+  assert.deepEqual(finished.subtasks[0].requires, [])
+  assert.deepEqual(finished.subtasks[0].deliverables, [])
+  const prompts = calls.filter(call => String(call.label).includes('执行')).map(call => call.prompt)
+  assert.equal(prompts.length, 2)
+  assert.ok(prompts.every(prompt => prompt.includes('不要调用任何工具')))
+  assert.ok(prompts.every(prompt => !prompt.includes('隔离工作目录')))
+})
+
 test('a 228-byte placeholder PNG is failed, not completed', async () => {
   const cwd = await workspaceDir()
   const fake = Buffer.alloc(228, 0)

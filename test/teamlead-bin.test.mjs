@@ -6,6 +6,8 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { parseAgentOutput } from '../lib/agent-cli.js'
+
 /**
  * The published entry points, driven as a user or an editor would drive them.
  *
@@ -176,6 +178,75 @@ test('--agent-env is collected, and a malformed pair stops the CLI with exit 2',
   const done = await startBin('teamlead.js', ['run', '目标', '--agent-env', 'BROKEN']).done
   assert.equal(done.code, 2, done.stderr)
   assert.match(done.stderr, /KEY=VALUE/u)
+})
+
+test('preflight classifies the failures a user can fix, and ignores noise', async () => {
+  const { classifyWorkerFailure } = await import('../bin/teamlead.js')
+  assert.equal(classifyWorkerFailure('API error: 502 Upstream access forbidden').kind, 'gateway')
+  assert.equal(classifyWorkerFailure('Error: 401 Unauthorized').kind, 'auth')
+  assert.equal(classifyWorkerFailure('Free usage limit reached').kind, 'quota')
+  assert.equal(classifyWorkerFailure('spawn codex ENOENT').kind, 'missing')
+  assert.equal(classifyWorkerFailure('a normal answer'), null)
+  assert.equal(classifyWorkerFailure(''), null)
+})
+
+test('preflight passes a working backend and stops one that rejects the credential', async () => {
+  const { preflightWorker } = await import('../bin/teamlead.js')
+  const working = await preflightWorker({
+    preset: {
+      name: 'fake-ok',
+      command: `"${process.execPath}" "${fixture}"`,
+      args: [],
+      stdin: true,
+      shell: true,
+      shellOnWindows: true,
+      appendStdinArg: false,
+      parse: parseAgentOutput,
+    },
+    cwd: root,
+  })
+  assert.equal(working.ok, true)
+
+  const rejected = await preflightWorker({
+    preset: {
+      name: 'fake-reject',
+      command: `"${process.execPath}" -e "console.error('401 Unauthorized');process.exit(1)"`,
+      args: [],
+      stdin: true,
+      shell: true,
+      shellOnWindows: true,
+      appendStdinArg: false,
+      parse: () => ({ text: '', usage: null, isError: true }),
+    },
+    cwd: root,
+  })
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.kind, 'auth')
+  assert.match(rejected.hint, /doctor|登录/u)
+})
+
+test('--no-preflight is parsed, and preflight is on by default', async () => {
+  const { parseArgs } = await import('../bin/teamlead.js')
+  assert.equal(parseArgs(['run', '目标']).preflight, true)
+  assert.equal(parseArgs(['run', '目标', '--no-preflight']).preflight, false)
+})
+
+test('a quick subtask answer is printed before the merged report', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const { done } = startBin('teamlead.js', [
+    'run', '两个问题',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+  ], { env: { ...process.env, FAKE_PLAN_QUICK: '1' } })
+  const { code, stdout, stderr } = await done
+  assert.equal(code, 0, stderr)
+  const early = stdout.indexOf('快速答复：已经完成。')
+  assert.ok(early >= 0, `no early answer in:\n${stdout}`)
+  assert.match(stdout, /早期答复/u)
+  const report = stdout.indexOf('合并结果：子任务已经执行。')
+  assert.ok(report > early, 'the merged report must come after the early answer')
 })
 
 test('an unknown flag stops the MCP entry point with a usage message on stderr', async () => {
