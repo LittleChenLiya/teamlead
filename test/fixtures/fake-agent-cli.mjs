@@ -16,6 +16,11 @@ if (Number.isFinite(hangMs) && hangMs > 0) {
   await new Promise(resolve => setTimeout(resolve, hangMs))
 }
 
+if (prompt.includes('连通性与指令格式检查')) {
+  process.stdout.write('{"type":"result","subtype":"success","is_error":false,"result":"{\\"ok\\":true}"}\n')
+  process.exit(0)
+}
+
 const isPlanner = prompt.includes('规划模型')
 const isQuickWorker = prompt.includes('只需要文字答复')
 // A plan with a quick subtask exercises the early-answer path; the default plan

@@ -79,6 +79,27 @@ test('a CLI that exits non-zero fails the child instead of returning text', asyn
   assert.match(result.diagnostic, /partial/)
 })
 
+test('a running child exposes bounded output diagnostics for planner stalls', async () => {
+  const agent = createAgentCli({
+    preset: {
+      name: 'slow-output',
+      command: process.execPath,
+      args: ['-e', 'process.stderr.write("upstream 502 still retrying");setTimeout(()=>process.exit(1),5000)'],
+      stdin: false,
+      shellOnWindows: false,
+      parse: parseAgentOutput,
+    },
+  })
+  const handle = await agent.spawnChild({ label: 'planner', prompt: 'x' })
+  await new Promise(resolve => setTimeout(resolve, 150))
+  const snapshot = handle.diagnostic()
+  assert.ok(snapshot.stderrBytes > 0)
+  assert.match(snapshot.stderrTail, /502/u)
+  assert.ok(snapshot.idleMs >= 0)
+  await handle.dispose()
+  await handle.result
+})
+
 test('an aborted child stops with the cancelled reason', async () => {
   const agent = fakeCli({ env: { ...process.env, FAKE_AGENT_HANG: '1' }, timeoutMs: 60_000 })
   const controller = new AbortController()

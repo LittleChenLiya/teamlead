@@ -70,6 +70,16 @@ async function tempDirs(t) {
   return { stateDir, workspace }
 }
 
+test('teamlead --version, -v and version print the package version', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
+  for (const args of [['--version'], ['-v'], ['version']]) {
+    const result = await startBin('teamlead.js', args).done
+    assert.equal(result.code, 0, result.stderr)
+    assert.equal(result.stdout.trim(), pkg.version)
+  }
+})
+
 test('teamlead runs a goal and a second process reads the report back', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const first = startBin('teamlead.js', [
@@ -204,8 +214,9 @@ test('preflight passes a working backend and stops one that rejects the credenti
       parse: parseAgentOutput,
     },
     cwd: root,
+    env: { ...process.env, TEAMLEAD_AGENT_COMMAND: '' },
   })
-  assert.equal(working.ok, true)
+  assert.equal(working.ok, true, JSON.stringify(working))
 
   const rejected = await preflightWorker({
     preset: {

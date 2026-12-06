@@ -6,6 +6,7 @@ import {
   classifyWorkerFailure,
   formatPreflightFailure,
   hasCustomAgentCommand,
+  preflightReplyValid,
   preflightWorker,
 } from '../lib/worker-preflight.js'
 
@@ -38,7 +39,11 @@ test('preflightWorker passes a completed probe and disposes the child', async ()
     async spawnChild(spec) {
       calls.push(spec)
       return {
-        result: Promise.resolve({ stopReason: 'completed', diagnostic: '' }),
+        result: Promise.resolve({
+          stopReason: 'completed',
+          output: [{ type: 'text', text: '{"ok":true}' }],
+          diagnostic: '',
+        }),
         async dispose() { disposed += 1 },
       }
     },
@@ -48,6 +53,19 @@ test('preflightWorker passes a completed probe and disposes the child', async ()
   assert.equal(calls.length, 1)
   assert.equal(calls[0].label, 'preflight')
   assert.equal(disposed, 1)
+})
+
+test('preflight accepts only the small JSON contract and treats prose as a warning', async () => {
+  assert.equal(preflightReplyValid('{"ok":true}'), true)
+  assert.equal(preflightReplyValid('```json\n{"ok":true}\n```'), true)
+  assert.equal(preflightReplyValid('OK'), false)
+  assert.equal(preflightReplyValid('{"ok":false}'), false)
+  const verdict = await preflightWorker({
+    agent: probeAgent({ stopReason: 'completed', output: [{ type: 'text', text: 'OK' }] }),
+  })
+  assert.equal(verdict.ok, null)
+  assert.equal(verdict.kind, 'format')
+  assert.match(verdict.diagnostic, /OK/u)
 })
 
 test('preflightWorker returns the backend hint for a known failure', async () => {

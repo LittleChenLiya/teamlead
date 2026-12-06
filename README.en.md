@@ -133,6 +133,8 @@ $ teamlead resume 20261204T021325-d6ef
 
 The output above is from a real terminal, not edited by hand beyond translating the Chinese report.
 
+Planning reports progress every 30 seconds. The default total limit is 180 seconds per attempt, and 90 seconds without any child output stops an idle attempt early for retry. Continuous output from a slow model is not treated as idleness. Tune with `--planner-timeout <seconds>` and `--planner-idle-timeout <seconds>`; `0` disables the corresponding limit. Standalone CLI guidance never points to a nonexistent `superagent_answer`, and terminal runs no longer show planner questions that were bypassed by the assumptions path.
+
 ## Connect Codex / Claude Code (MCP)
 
 One command registers the MCP server and installs the auto-dispatch rules:

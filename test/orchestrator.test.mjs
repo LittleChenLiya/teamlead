@@ -10,6 +10,7 @@ import {
   capabilityGaps,
   capText,
   computeCost,
+  closeTerminalAttention,
   createOrchestrator,
   dedupeKeyOf,
   extractAttentionBlock,
@@ -362,6 +363,90 @@ test('status explains blockers and next steps for a waiting run', async () => {
   assert.ok(explanation.nextSteps.some(text => /Enable the missing capability/.test(text)))
 })
 
+test('terminal runs do not resurrect stale planner questions or answer instructions', () => {
+  // Reduced from the real npm-0.28.0 run 20261206T110426-e0a8, where six
+  // planner questions survived a successful assumptions-based execution.
+  const stale = {
+    id: '20261206T110426-e0a8',
+    status: 'completed',
+    subtasks: [{ key: 'w1', status: 'completed' }],
+    attention: { items: [{ id: 'q1', source: 'planner', question: 'Count characters or words?' }] },
+    plan: { needsInput: [{ question: 'Count characters or words?' }] },
+  }
+  const explained = explainStatus(stale, { answerChannel: 'standalone' })
+  assert.deepEqual(explained.blockers, [])
+  assert.deepEqual(explained.nextSteps, ['Review the final report and its deliverables.'])
+
+  const standalone = explainStatus({
+    ...stale,
+    status: 'running',
+    subtasks: [],
+    blockers: [],
+    nextSteps: [],
+  }, { answerChannel: 'standalone' })
+  assert.ok(standalone.nextSteps.every(text => !text.includes('superagent_answer')))
+  assert.ok(standalone.nextSteps.some(text => text.includes('new goal')))
+
+  const open = { ...stale, status: 'planning', subtasks: [] }
+  assert.ok(explainStatus(open).blockers.some(text => /Planner needs input/.test(text)))
+
+  const closed = closeTerminalAttention(structuredClone(stale), 'completed', '2026-12-06T00:00:00.000Z')
+  assert.equal(closed.attention.items[0].resolution, 'assumptions-completed')
+  assert.equal(closed.attention.items[0].resolvedAt, '2026-12-06T00:00:00.000Z')
+  assert.equal(closed.plan.needsInput[0].resolution, 'assumptions-completed')
+
+  const failedWithPlan = closeTerminalAttention({
+    subtasks: [{ key: 'w1' }],
+    attention: { items: [{ id: 'q1', source: 'planner', question: 'q' }] },
+  }, 'failed')
+  assert.equal(failedWithPlan.attention.items[0].resolution, 'assumptions-completed')
+
+  const plannerBlocked = {
+    status: 'failed',
+    plan: { mode: 'needs-input', needsInput: [{ question: 'Which region?' }] },
+    attention: { items: [{ id: 'q1', source: 'planner', question: 'Which region?' }] },
+  }
+  const failedPlanner = closeTerminalAttention(structuredClone(plannerBlocked), 'failed')
+  assert.equal(failedPlanner.attention.items[0].resolvedAt, undefined)
+  const failedExplanation = explainStatus(plannerBlocked, { answerChannel: 'standalone' })
+  assert.ok(failedExplanation.blockers.some(text => text.includes('Which region?')))
+
+  const legacyNeedsInput = {
+    status: 'failed',
+    plan: { needsInput: [{ question: 'Legacy question?' }] },
+    attention: { items: [{ id: 'q-legacy', source: 'planner', question: 'Legacy question?' }] },
+  }
+  const legacyClosed = closeTerminalAttention(structuredClone(legacyNeedsInput), 'failed')
+  assert.equal(legacyClosed.attention.items[0].resolvedAt, undefined)
+  assert.ok(explainStatus(legacyNeedsInput).blockers.some(text => text.includes('Legacy question?')))
+
+  const cancelled = {
+    ...plannerBlocked,
+    status: 'cancelled',
+    plan: { mode: 'needs-input', needsInput: [{ question: 'Stale planner question?' }] },
+  }
+  const cancelledClosed = closeTerminalAttention(structuredClone(cancelled), 'cancelled')
+  assert.equal(cancelledClosed.attention.items[0].resolution, 'run-cancelled')
+  const cancelledExplanation = explainStatus(cancelled, { answerChannel: 'standalone' })
+  assert.deepEqual(cancelledExplanation.blockers, [])
+  assert.ok(cancelledExplanation.nextSteps.some(text => text.includes('new run')))
+
+  const handoff = {
+    status: 'completed',
+    subtasks: [{ key: 'w1' }],
+    attention: {
+      items: [{
+        id: 'q9', source: 'worker', handoff: true, question: 'Which region?',
+        blocker: { type: 'user-choice', checked: true, consequence: 'Reports disagree' },
+        options: ['eu', 'us'],
+      }],
+    },
+  }
+  const handoffRun = closeTerminalAttention(structuredClone(handoff), 'completed')
+  assert.equal(handoffRun.attention.items[0].resolvedAt, undefined)
+  assert.ok(explainStatus(handoffRun).blockers.some(text => text.includes('Which region?')))
+})
+
 test('subtasks that declare the same file are never in flight at the same time', async () => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-clash-'))
   try {
@@ -658,6 +743,60 @@ test('a planner that never returns is stopped instead of burning the run budget'
   assert.equal(calls.filter(call => call.label === '超级智能体-规划').length, 2)
   assert.equal(calls.filter(call => call.label !== '超级智能体-规划').length, 0)
   assert.ok(disposed >= 1)
+})
+
+test('an idle planner is retried with a diagnostic instead of waiting for the full timeout', async () => {
+  let plannerCalls = 0
+  const { spawnChild } = makeSpawner(async spec => {
+    if (spec.label !== '超级智能体-规划') return completed('done')
+    plannerCalls += 1
+    if (plannerCalls === 1) {
+      return {
+        childId: 'idle-planner',
+        result: new Promise(() => {}),
+        stopReason: new Promise(() => {}),
+        dispose: async () => {},
+        diagnostic: () => ({
+          stdoutBytes: 251,
+          stderrBytes: 0,
+          idleMs: 5000,
+          stdoutTail: '{"type":"step_start"}',
+          stderrTail: '',
+        }),
+      }
+    }
+    return completed(JSON.stringify({ subtasks: [{ title: 'A', prompt: 'do A' }] }))
+  })
+  const { orchestrator } = orchestratorWith({
+    spawner: {
+      spawnChild: async spec => {
+        const handle = await spawnChild(spec)
+        if (spec.label === '超级智能体-规划' && plannerCalls === 1) {
+          return {
+            ...handle,
+            result: new Promise(() => {}),
+            diagnostic: () => ({
+              stdoutBytes: 251,
+              stderrBytes: 0,
+              idleMs: 5000,
+              stdoutTail: '{"type":"step_start"}',
+              stderrTail: '',
+            }),
+          }
+        }
+        return handle
+      },
+    },
+    config: { plannerIdleTimeoutSeconds: 0.2, plannerTimeoutSeconds: 0 },
+  })
+  const run = await orchestrator.start({ goal: 'idle then succeed', parentSessionId: parent.id, parent })
+  const finished = await orchestrator.status(run.id, 15)
+  assert.equal(finished.status, 'completed', finished.error)
+  assert.equal(plannerCalls, 2)
+  const first = finished.steps.planner.attempts[0]
+  assert.equal(first.outcome, 'planner-idle-timeout')
+  assert.match(first.error, /idle limit/u)
+  assert.equal(first.diagnostic.stdoutBytes, 251)
 })
 
 test('the planner gets the configured preset and model route while workers keep the default', async () => {

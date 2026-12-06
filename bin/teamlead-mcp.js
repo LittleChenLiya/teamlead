@@ -25,6 +25,8 @@ const USAGE = `用法：teamlead-mcp [选项]
   --state-dir <目录>  运行状态存哪（默认 ~/.teamlead/state）
   --model <名字>      记录在用量里，不传给命令本身
   --max-subtasks <n>  最多拆几个子任务
+  --planner-timeout <秒> 单次规划总上限（默认 180，0 表示不限）
+  --planner-idle-timeout <秒> 规划无输出多久后重试（默认 90，0 表示关闭）
   --no-preflight      不在 teamlead_run / resume 前检查子 agent 连通性
   -h, --help          打印这段说明
 
@@ -43,6 +45,8 @@ export function parseMcpArgs(argv) {
     stateDir: null,
     model: null,
     maxSubtasks: null,
+    plannerTimeoutSeconds: null,
+    plannerIdleTimeoutSeconds: null,
     preflight: true,
     help: false,
   }
@@ -66,6 +70,20 @@ export function parseMcpArgs(argv) {
       const number = Number(raw)
       if (!Number.isInteger(number) || number < 1) throw new Error('--max-subtasks 需要正整数')
       options.maxSubtasks = number
+    } else if (arg === '--planner-timeout') {
+      const raw = take('--planner-timeout')
+      const number = Number(raw)
+      if (!Number.isFinite(number) || number < 0 || number > 3600) {
+        throw new Error('--planner-timeout 需要 0 到 3600 之间的秒数')
+      }
+      options.plannerTimeoutSeconds = number
+    } else if (arg === '--planner-idle-timeout') {
+      const raw = take('--planner-idle-timeout')
+      const number = Number(raw)
+      if (!Number.isFinite(number) || number < 0 || number > 3600) {
+        throw new Error('--planner-idle-timeout 需要 0 到 3600 之间的秒数')
+      }
+      options.plannerIdleTimeoutSeconds = number
     } else {
       throw new Error(`未知参数 ${arg}`)
     }
@@ -73,7 +91,7 @@ export function parseMcpArgs(argv) {
   return options
 }
 
-async function readVersion() {
+export async function readVersion() {
   try {
     const raw = await fsp.readFile(new URL('../package.json', import.meta.url), 'utf8')
     return JSON.parse(raw).version ?? '0.0.0'
@@ -107,7 +125,15 @@ export async function runMcp(argv = [], {
   let runtime
   try {
     runtime = await createStandaloneRuntime({
-      config: resolveConfig({ ...(options.maxSubtasks ? { maxSubtasks: options.maxSubtasks } : {}) }),
+      config: resolveConfig({
+        ...(options.maxSubtasks ? { maxSubtasks: options.maxSubtasks } : {}),
+        ...(options.plannerTimeoutSeconds !== null
+          ? { plannerTimeoutSeconds: options.plannerTimeoutSeconds }
+          : {}),
+        ...(options.plannerIdleTimeoutSeconds !== null
+          ? { plannerIdleTimeoutSeconds: options.plannerIdleTimeoutSeconds }
+          : {}),
+      }),
       stateDir: options.stateDir ?? undefined,
       cwd: options.cwd ?? process.cwd(),
       backend: options.backend ?? undefined,

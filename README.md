@@ -133,6 +133,8 @@ $ teamlead resume 20261204T021325-d6ef
 
 `note.md` 里就是这次要的内容，子任务只做了必要的那几件事。
 
+规划阶段默认每 30 秒报告等待状态；单次总上限 180 秒，连续 90 秒没有任何子 agent 输出会提前终止并重试。慢模型或代理持续输出时不会被空闲限制误杀。可用 `--planner-timeout <秒>` 和 `--planner-idle-timeout <秒>` 调整，`0` 分别表示关闭对应限制。独立 CLI 的运行记录不会提示使用不存在的 `superagent_answer`；终态运行也不会继续列出已被假设路径绕过的待答问题。
+
 ## 接入 Codex / Claude Code（MCP）
 
 一条命令完成接入；它会注册 teamlead MCP，并写入自动调度规则：

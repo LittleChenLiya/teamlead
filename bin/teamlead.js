@@ -18,7 +18,7 @@ import { hasCustomAgentCommand, preflightWorker } from '../lib/worker-preflight.
 export { classifyWorkerFailure, preflightWorker } from '../lib/worker-preflight.js'
 import { createStandaloneRuntime, resolveStandaloneStateDir } from '../lib/standalone.js'
 import { runSetup, SETUP_USAGE } from '../lib/setup.js'
-import { runMcp } from './teamlead-mcp.js'
+import { readVersion, runMcp } from './teamlead-mcp.js'
 
 const USAGE = `用法：teamlead <命令> [参数]
 
@@ -31,6 +31,7 @@ const USAGE = `用法：teamlead <命令> [参数]
   teamlead mcp                 作为 MCP 服务运行，供 Claude Code / Cursor 调用
   teamlead setup --host codex  注册 MCP 并写入自动调度规则（也支持 claude / all）
   teamlead doctor              检查当前用的是哪个 agent 命令、状态存在哪
+  teamlead --version, -v       打印 teamlead 版本
 
 run 的选项：
   --backend <名字>    子 agent 用哪个已安装的命令（claude / codex / opencode，默认 claude）
@@ -41,6 +42,8 @@ run 的选项：
   --state-dir <目录>  运行状态存哪（默认 ~/.teamlead/state）
   --model <名字>      记录在用量里，不传给命令本身
   --max-subtasks <n>  最多拆几个子任务
+  --planner-timeout <秒> 单次规划总上限（默认 180，0 表示不限）
+  --planner-idle-timeout <秒> 规划无输出多久后重试（默认 90，0 表示关闭）
   --wait <秒>         等待上限（默认 3600）
   --no-preflight      跳过启动前的子 agent 连通性检查
   --json              输出运行记录本身，方便脚本处理
@@ -76,16 +79,23 @@ export function parseArgs(argv) {
     stateDir: null,
     model: null,
     maxSubtasks: null,
+    plannerTimeoutSeconds: null,
+    plannerIdleTimeoutSeconds: null,
     waitSeconds: DEFAULT_WAIT_SECONDS,
     preflight: true,
     json: false,
     help: false,
+    version: false,
   }
   const rest = [...argv]
   while (rest.length > 0) {
     const arg = rest.shift()
     if (arg === '-h' || arg === '--help') {
       options.help = true
+      continue
+    }
+    if (arg === '--version' || arg === '-v') {
+      options.version = true
       continue
     }
     if (arg === '--json') {
@@ -132,6 +142,26 @@ export function parseArgs(argv) {
       const number = Number(raw)
       if (!Number.isInteger(number) || number < 1) throw new UsageError('--max-subtasks 需要正整数')
       options.maxSubtasks = number
+      continue
+    }
+    if (arg === '--planner-timeout') {
+      const raw = valueOf(rest, 0, '--planner-timeout')
+      rest.shift()
+      const number = Number(raw)
+      if (!Number.isFinite(number) || number < 0 || number > 3600) {
+        throw new UsageError('--planner-timeout 需要 0 到 3600 之间的秒数')
+      }
+      options.plannerTimeoutSeconds = number
+      continue
+    }
+    if (arg === '--planner-idle-timeout') {
+      const raw = valueOf(rest, 0, '--planner-idle-timeout')
+      rest.shift()
+      const number = Number(raw)
+      if (!Number.isFinite(number) || number < 0 || number > 3600) {
+        throw new UsageError('--planner-idle-timeout 需要 0 到 3600 之间的秒数')
+      }
+      options.plannerIdleTimeoutSeconds = number
       continue
     }
     if (arg === '--wait') {
@@ -224,7 +254,15 @@ async function main(argv) {
   // through the parser that expects a goal or a run id.
   if (argv[0] === 'mcp') return runMcp(argv.slice(1))
   if (argv[0] === 'setup') return runSetup(argv.slice(1))
+  if (argv.length === 1 && argv[0] === 'version') {
+    process.stdout.write(`${await readVersion()}\n`)
+    return 0
+  }
   const options = parseArgs(argv)
+  if (options.version) {
+    process.stdout.write(`${await readVersion()}\n`)
+    return 0
+  }
   if (options.help || !options.command) {
     process.stdout.write(`${USAGE}\n`)
     return options.command ? 0 : 2
@@ -276,7 +314,15 @@ async function main(argv) {
   }
 
   const runtime = await createStandaloneRuntime({
-    config: resolveConfig({ ...(options.maxSubtasks ? { maxSubtasks: options.maxSubtasks } : {}) }),
+    config: resolveConfig({
+      ...(options.maxSubtasks ? { maxSubtasks: options.maxSubtasks } : {}),
+      ...(options.plannerTimeoutSeconds !== null
+        ? { plannerTimeoutSeconds: options.plannerTimeoutSeconds }
+        : {}),
+      ...(options.plannerIdleTimeoutSeconds !== null
+        ? { plannerIdleTimeoutSeconds: options.plannerIdleTimeoutSeconds }
+        : {}),
+    }),
     stateDir: options.stateDir ?? undefined,
     cwd: options.cwd ?? process.cwd(),
     backend: options.backend ?? undefined,
