@@ -8,7 +8,13 @@ It runs with or without a host: a standalone CLI, an MCP server for Claude Code 
 
 [![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
-![One real run in DeepSeek Harness: one goal handed to the superagent, which runs it and returns the summary and artifacts in a session](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif)
+```bash
+npx -y @xiangyixie/teamlead run "Group the feedback in feedback.csv into three recurring themes, then write a one-page 0.8.0 release note. Put both in deliverables/"
+```
+
+No host to install and no config file to write. Run `teamlead doctor` once: it prints which command is used and where state lives. Node ≥ 24.9, zero runtime dependencies, state stays local.
+
+<img width="760" alt="One real run in DeepSeek Harness: one goal handed to the superagent, which runs it and returns the summary and artifacts in a session" src="https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif">
 
 ## What it takes off your plate
 
@@ -22,11 +28,9 @@ It runs with or without a host: a standalone CLI, an MCP server for Claude Code 
 
 If these five rows are what your day looks like, a star helps.
 
-## One command
+Unlike a host's built-in subagents: the plan, the parallelism, the acceptance checks and the merged report are one resumable run record. Restart the host or kill the process, and it continues from the same plan.
 
-```bash
-npx -y @xiangyixie/teamlead run "Group the feedback in feedback.csv into three recurring themes, then write a one-page 0.8.0 release note. Put both in deliverables/"
-```
+## What that command does
 
 What happens, in order:
 
@@ -46,7 +50,7 @@ teamlead list                        # recent runs
 teamlead doctor                      # which command is used, where state lives
 ```
 
-Run `teamlead doctor` first: it tells you whether `claude` / `codex` / `opencode` are found, and when it falls back to the copy a desktop app installed. Child agents use those CLIs' own login state; teamlead never stores a key.
+`doctor` lists whether `claude` / `codex` / `opencode` are found, and when it falls back to the copy a desktop app installed. Child agents use those CLIs' own login state; teamlead never stores a key.
 
 ### OpenCode: the desktop app already brings a CLI
 

@@ -8,7 +8,13 @@
 
 [![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
-![在 DeepSeek Harness 的超级智能体里一次真实运行：一句话目标，它接下任务跑完，结果和产物回到会话里](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif)
+```bash
+npx -y @xiangyixie/teamlead run "把 feedback.csv 的反馈归成三类高频问题，再写一页 0.8.0 的发布说明，两份都放进 deliverables/"
+```
+
+不用先装宿主，也不用手写配置。第一次用先跑 `teamlead doctor`，它告诉你用的是哪个命令、状态存在哪。Node ≥ 24.9，0 个运行时依赖，状态只写本地。
+
+<img width="760" alt="在 DeepSeek Harness 的超级智能体里一次真实运行：一句话目标，它接下任务跑完，结果和产物回到会话里" src="https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif">
 
 ## 它替你省掉什么
 
@@ -20,13 +26,11 @@
 | 越界 | 出了事才看见 | 动手前停一次，写清来源、路径、理由 |
 | 收货 | 自己复制、拼凑、写汇总 | 按本次工作目录校验产物，再出一份汇总 |
 
-这四条正好是你每天在做的事，就点个 Star。
+这五行里如果有你每天在做的，点个 Star 支持一下。
 
-## 一条命令
+和宿主自带子 agent 的区别：计划、并发、验收和汇总是一份可恢复的运行记录，宿主重启或进程被杀，都从原计划接着跑。
 
-```bash
-npx -y @xiangyixie/teamlead run "把 feedback.csv 的反馈归成三类高频问题，再写一页 0.8.0 的发布说明，两份都放进 deliverables/"
-```
+## 这条命令做什么
 
 它按这个顺序做事：
 
@@ -46,7 +50,7 @@ teamlead list                        # 最近的运行
 teamlead doctor                      # 用的是哪个命令、状态存在哪
 ```
 
-先跑一次 `teamlead doctor`，它会告诉你 `claude` / `codex` / `opencode` 找不找得到，找不到时用的是不是桌面版自带的那个。子 agent 用的是这些命令自己的登录状态，teamlead 不存 key。
+`doctor` 会列出 `claude` / `codex` / `opencode` 找不找得到，找不到时用的是不是桌面版自带的那个。子 agent 用的是这些命令自己的登录状态，teamlead 不存 key。
 
 ### OpenCode：装了桌面版就能用
 
