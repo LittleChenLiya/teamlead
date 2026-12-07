@@ -17,16 +17,19 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import fsp from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { resolveHostPath } from '../lib/setup.js'
 import {
   hostProcessSucceeded,
   isSuccessfulCall,
   parseHostToolCalls,
   redactEvidence,
   runIdFromCall,
+  validateHostDiscovery,
   validateStatusCall,
 } from './host-acceptance-evidence.mjs'
 
@@ -71,6 +74,7 @@ const evidence = {
   checkedAt: new Date().toISOString(),
   layers: {
     setup: null,
+    discovery: null,
     handshake: null,
     hostToolCall: null,
     realRun: null,
@@ -140,6 +144,14 @@ async function runProcess(command, args, options = {}) {
     child.on('close', (code, signal) => finish(code, signal))
     if (input !== null) child.stdin.end(input)
     else child.stdin.end()
+  })
+}
+
+function runHost(args, options = {}) {
+  const windowsClaude = process.platform === 'win32' && host === 'claude'
+  return runProcess(windowsClaude ? 'claude.cmd' : host, args, {
+    ...options,
+    shell: windowsClaude,
   })
 }
 
@@ -213,19 +225,24 @@ if (host === 'codex') {
   process.on('exit', () => rmSync(claudeHome, { recursive: true, force: true, maxRetries: 3 }))
   claudeConfigDir = path.join(claudeHome, '.claude')
   await fsp.mkdir(claudeConfigDir, { recursive: true })
-  // Reuse OAuth credentials only inside the disposable profile when present;
-  // all transcripts, project history and config writes stay outside the real
-  // ~/.claude.json and ~/.claude directories.
-  try {
-    await fsp.copyFile(path.join(os.homedir(), '.claude', '.credentials.json'), path.join(claudeConfigDir, '.credentials.json'))
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-  }
+  // With CLAUDE_CONFIG_DIR set, Claude reads <dir>/.claude.json. Keep HOME
+  // isolated too, but put setup's config in the directory the host discovers.
   env = {
     ...env,
     HOME: claudeHome,
     USERPROFILE: claudeHome,
     CLAUDE_CONFIG_DIR: claudeConfigDir,
+  }
+  // Reuse OAuth credentials only inside the disposable profile when present;
+  // all transcripts, project history and config writes stay outside the real
+  // ~/.claude.json and ~/.claude directories.
+  try {
+    const sourceClaudeDir = process.env.CLAUDE_CONFIG_DIR?.trim()
+      ? resolveHostPath(process.env.CLAUDE_CONFIG_DIR)
+      : path.join(os.homedir(), '.claude')
+    await fsp.copyFile(path.join(sourceClaudeDir, '.credentials.json'), path.join(claudeConfigDir, '.credentials.json'))
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
   }
 }
 
@@ -233,7 +250,7 @@ if (!flag('--skip-setup')) {
   try {
     const setupEnv = env
     if (host === 'claude') {
-      await fsp.writeFile(path.join(claudeHome, '.claude.json'), JSON.stringify({
+      await fsp.writeFile(path.join(claudeConfigDir, '.claude.json'), JSON.stringify({
         projects: { acceptance: { history: [] } },
         mcpServers: { other: { command: 'other-acceptance-server' } },
       }, null, 2), 'utf8')
@@ -242,15 +259,21 @@ if (!flag('--skip-setup')) {
       setupBin, 'setup', '--host', host, '--backend', host,
       '--cwd', workspace, '--state-dir', stateDir, '--no-agents-md',
     ]
-    const setup = await runProcess(process.execPath, setupArgs, { env: setupEnv, timeoutMs: 60_000 })
-    const second = await runProcess(process.execPath, setupArgs, { env: setupEnv, timeoutMs: 60_000 })
-    await save('setup-first.log', `${setup.stdout}\n${setup.stderr}`)
-    await save('setup-second.log', `${second.stdout}\n${second.stderr}`)
     const configFile = host === 'codex'
       ? path.join(codexHome, 'config.toml')
-      : path.join(claudeHome, '.claude.json')
+      : path.join(claudeConfigDir, '.claude.json')
+    const beforeDryRun = await fsp.readFile(configFile)
+    const dryRun = await runProcess(process.execPath, [...setupArgs, '--dry-run'], { env: setupEnv, timeoutMs: 60_000 })
+    const afterDryRun = await fsp.readFile(configFile)
+    assert.equal(dryRun.code, 0, `dry-run failed: ${dryRun.stderr}`)
+    assert.equal(createHash('sha256').update(beforeDryRun).digest('hex'), createHash('sha256').update(afterDryRun).digest('hex'), 'dry-run modified the host config')
+    const setup = await runProcess(process.execPath, setupArgs, { env: setupEnv, timeoutMs: 60_000 })
+    const second = await runProcess(process.execPath, setupArgs, { env: setupEnv, timeoutMs: 60_000 })
+    await save('setup-dry-run.log', `${dryRun.stdout}\n${dryRun.stderr}`)
+    await save('setup-first.log', `${setup.stdout}\n${setup.stderr}`)
+    await save('setup-second.log', `${second.stdout}\n${second.stderr}`)
     const configText = await fsp.readFile(configFile, 'utf8')
-    const backupDir = host === 'codex' ? codexHome : claudeHome
+    const backupDir = host === 'codex' ? codexHome : claudeConfigDir
     const backupPrefix = host === 'codex' ? 'config.toml.bak-teamlead-' : '.claude.json.bak-teamlead-'
     const backups = (await fsp.readdir(backupDir)).filter(name => name.startsWith(backupPrefix))
     assert.equal(setup.code, 0, `first setup failed: ${setup.stderr}`)
@@ -265,7 +288,7 @@ if (!flag('--skip-setup')) {
       assert.ok(saved.projects.acceptance, 'setup removed project state')
       assert.ok(saved.mcpServers.teamlead?.args?.includes(mcpBin), 'Claude teamlead MCP args are missing')
     }
-    evidence.layers.setup = { ok: true, idempotent: true, backups: backups.length, isolated: true }
+    evidence.layers.setup = { ok: true, dryRunUnchanged: true, idempotent: true, backups: backups.length, isolated: true }
   } catch (error) {
     const message = redactEvidence(error.message)
     evidence.layers.setup = { ok: false, error: message }
@@ -273,10 +296,26 @@ if (!flag('--skip-setup')) {
   }
 }
 
+if (!flag('--skip-setup')) {
+  try {
+    const discoveryArgs = host === 'claude' ? ['mcp', 'list'] : ['mcp', 'get', 'teamlead']
+    const discovery = await runHost(discoveryArgs, { env, timeoutMs: 90_000 })
+    await save('host-discovery.log', `${discovery.stdout}\n${discovery.stderr}`)
+    assert.ok(hostProcessSucceeded(discovery), `host mcp discovery exited ${discovery.code}`)
+    const discoveryResult = validateHostDiscovery(host, `${discovery.stdout}\n${discovery.stderr}`)
+    assert.ok(discoveryResult.ok, `${discoveryResult.reason}: ${discoveryResult.status}`)
+    evidence.layers.discovery = { ok: true, command: discoveryArgs.join(' '), status: discoveryResult.status }
+  } catch (error) {
+    const message = redactEvidence(error.message)
+    evidence.layers.discovery = { ok: false, error: message }
+    evidence.blockers.push(`host MCP discovery failed: ${message}`)
+  }
+}
+
 try {
   evidence.layers.handshake = await protocolHandshake()
 } catch (error) {
-  evidence.blockers.push(`MCP handshake failed: ${error.message}`)
+  evidence.blockers.push(`MCP handshake failed: ${redactEvidence(error.message)}`)
 }
 
 const prompt = mode === 'list'
@@ -287,14 +326,10 @@ if (mode === 'run') await fsp.rm(path.join(workspace, 'hello.txt'), { force: tru
 const hostArgs = host === 'codex'
   ? ['exec', '--json', '--skip-git-repo-check', '-C', workspace, '--dangerously-bypass-approvals-and-sandbox', prompt]
   : ['-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--mcp-config', path.join(evidenceDir, 'claude-mcp.json'), '--allowedTools', 'mcp__teamlead__teamlead_list,mcp__teamlead__teamlead_run,mcp__teamlead__teamlead_status']
-// Claude's npm shim is a .cmd on Windows. Use the shell only for the fixed
-// executable path; the prompt is passed through stdin to avoid argv quoting.
-const windowsClaude = process.platform === 'win32' && host === 'claude'
-const hostCommand = windowsClaude ? 'claude.cmd' : host
-const hostResult = await runProcess(hostCommand, hostArgs, {
+// The prompt travels on stdin for Claude; Codex reads its positional prompt.
+const hostResult = await runHost(hostArgs, {
   env,
   input: host === 'claude' ? prompt : null,
-  shell: windowsClaude,
 })
 await save('host-stdout.log', hostResult.stdout)
 await save('host-stderr.log', hostResult.stderr)
@@ -373,6 +408,7 @@ evidence.ok = evidence.layers.handshake?.ok
   && evidence.layers.hostToolCall?.ok
   && hostProcessSucceeded(hostResult)
   && evidence.layers.setup?.ok !== false
+  && (flag('--skip-setup') || evidence.layers.discovery?.ok)
   && (mode === 'list' || evidence.layers.realRun?.ok)
   && evidence.blockers.length === 0
 evidence.durationMs = Date.now() - startedAt

@@ -144,7 +144,7 @@ npx -y @xiangyixie/teamlead setup --host codex --backend codex
 npx -y @xiangyixie/teamlead setup --host claude --backend claude
 ```
 
-Options: `--host codex|claude|all`, `--dry-run`, `--no-agents-md`, `--cwd`, `--state-dir`. Codex uses `~/.codex/config.toml` and `AGENTS.md`; Claude Code uses `~/.claude.json` and `~/.claude/CLAUDE.md`. Existing files are backed up, and repeat runs only update teamlead's own block.
+Options: `--host codex|claude|all`, `--dry-run`, `--no-agents-md`, `--cwd`, `--state-dir`. Codex uses `~/.codex/config.toml` and `AGENTS.md`; Claude Code uses `~/.claude.json` and `~/.claude/CLAUDE.md` by default. `CODEX_HOME` / `CLAUDE_CONFIG_DIR` redirect them to the corresponding profile directories. Existing files are backed up, and repeat runs only update teamlead's own block; `--dry-run` writes nothing and creates no backups.
 
 Auto-dispatch stays conservative: it starts a run for two or more independent workstreams, cross-file changes or long-running jobs, while a single answer or small edit stays in the current agent. Use `--no-agents-md` to skip the rules, remove the `<!-- teamlead:begin -->` … `<!-- teamlead:end -->` block, or say "do not use teamlead for this request". To unregister MCP: `codex mcp remove teamlead`, `claude mcp remove teamlead`, or delete the config entry.
 
@@ -157,7 +157,7 @@ npm run acceptance:host-mcp -- --host codex --mode run
 npm run acceptance:host-mcp -- --host claude --mode list
 ```
 
-The script records setup idempotence/backups, the MCP stdio handshake, an actual host tool call, and a real worker run separately. Codex gets a temporary `CODEX_HOME`; its copied auth file is deleted afterwards. Claude gets a temporary strict MCP config and isolated setup HOME, leaving the real `~/.claude.json` untouched. `--mode list` only calls `teamlead_list`; `--mode run` also starts a real run with at least two subtasks through the host, calls `teamlead_status`, and verifies `hello.txt`. Evidence is retained under the system temp directory by default, and any failed layer makes the command exit non-zero. When Claude is logged out, setup/handshake may pass while the host tool call remains explicitly blocked; that is not an end-to-end pass.
+The script records dry-run's zero writes, setup idempotence/backups, host MCP discovery, the MCP stdio handshake, an actual host tool call, and a real worker run separately. Codex gets a temporary `CODEX_HOME`; its copied auth file is deleted afterwards. Claude gets a temporary strict MCP config and isolated HOME / `CLAUDE_CONFIG_DIR`, leaving the real `~/.claude.json` and session directories untouched. `--mode list` only calls `teamlead_list`; `--mode run` also starts a real run with at least two subtasks through the host, calls `teamlead_status`, and verifies `hello.txt`. Evidence is retained under the system temp directory by default, and any failed layer makes the command exit non-zero. When Claude is logged out, setup/handshake may pass while the host tool call remains explicitly blocked; that is not an end-to-end pass.
 
 On Windows headless Codex, a tool call can stop at `user cancelled MCP tool call` unless an approval policy is selected. The acceptance command uses `--dangerously-bypass-approvals-and-sandbox` for this purpose; use it only in the disposable workspace. Manual automation needs the same flag or an equivalent explicit approval policy.
 

@@ -126,6 +126,41 @@ export function validateStatusCall(call, runId) {
   return { ok: true }
 }
 
+/** Discovery health must belong to teamlead, not another configured server. */
+export function validateHostDiscovery(host, output) {
+  const lines = String(output ?? '').split(/\r?\n/u)
+  if (host === 'codex') {
+    // `codex mcp get teamlead` queries only this server, so its indented
+    // key/value fields are all relevant. Require the name and explicit state.
+    const status = lines.filter(line => /\bteamlead\b|\b(?:enabled|disabled)\b/iu.test(line)).join('\n').slice(-1200)
+    if (!/\bteamlead\b/iu.test(status)) return { ok: false, status, reason: 'host does not list teamlead' }
+    const enabled = /^\s*enabled\s*:\s*true\s*$/imu.test(status)
+      || (/\benabled\b/iu.test(status) && !/\bdisabled\b|\benabled\s*:\s*false/iu.test(status))
+    if (!enabled) {
+      return { ok: false, status, reason: 'Codex teamlead is not enabled' }
+    }
+    return { ok: true, status }
+  }
+  const start = lines.findIndex(line => /^teamlead\s*:/iu.test(line))
+  if (start < 0) return { ok: false, status: '', reason: 'host does not list teamlead' }
+  const block = []
+  for (let index = start; index < lines.length; index += 1) {
+    // `claude mcp list` starts each service at column zero; wrapped command
+    // and status lines belong to the current entry.
+    if (index > start && /^[A-Za-z0-9_.-]+\s*:/u.test(lines[index])) break
+    block.push(lines[index])
+  }
+  const status = block.join('\n').slice(-1200)
+  if (!status) return { ok: false, status, reason: 'host does not list teamlead' }
+  if (host === 'claude') {
+    const healthy = /[√✓]\s*connected|\bconnected\b/iu.test(status)
+      && !/\bnot\s+connected|\bdisconnected|\bfailed|\berror\b/iu.test(status)
+    if (!healthy) return { ok: false, status, reason: 'Claude teamlead is not connected' }
+    return { ok: true, status }
+  }
+  return { ok: false, status, reason: 'unsupported host' }
+}
+
 /** Remove credentials from logs and assertion errors before they are saved. */
 export function redactEvidence(text) {
   return String(text ?? '')

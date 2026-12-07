@@ -285,6 +285,24 @@ test('MSYS HOME and CODEX_HOME resolve to real Windows drives', () => {
   assert.equal(paths.claude.config, 'C:\\Users\\alice\\.claude.json')
 })
 
+test('CLAUDE_CONFIG_DIR relocates both Claude config and instructions', () => {
+  const configDir = path.resolve('isolated-claude-profile')
+  const customJson = path.resolve('custom.json')
+  const customDir = path.resolve('custom-dir')
+  const paths = resolveSetupPaths({}, {
+    HOME: path.resolve('home'),
+    CLAUDE_CONFIG_DIR: configDir,
+  })
+  assert.equal(paths.claude.config, path.join(configDir, '.claude.json'))
+  assert.equal(paths.claude.instructions, path.join(configDir, 'CLAUDE.md'))
+  const explicit = resolveSetupPaths({ claudeJson: customJson, claudeDir: customDir }, {
+    HOME: path.resolve('home'),
+    CLAUDE_CONFIG_DIR: configDir,
+  })
+  assert.equal(explicit.claude.config, customJson)
+  assert.equal(explicit.claude.instructions, path.join(customDir, 'CLAUDE.md'))
+})
+
 test('updateCodexToml appends a table to an empty file and preserves CRLF', () => {
   const appended = updateCodexToml('', '[mcp_servers.teamlead]\r\ncommand = "x"', '\r\n')
   assert.match(appended, /\[mcp_servers\.teamlead\]/u)

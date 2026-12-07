@@ -7,6 +7,7 @@ import {
   parseHostToolCalls,
   redactEvidence,
   runIdFromCall,
+  validateHostDiscovery,
   validateStatusCall,
 } from '../scripts/host-acceptance-evidence.mjs'
 
@@ -76,6 +77,17 @@ test('host process must exit cleanly without timeout or signal', () => {
   assert.equal(hostProcessSucceeded({ code: 1, signal: null, timedOut: false }), false)
   assert.equal(hostProcessSucceeded({ code: 0, signal: 'SIGKILL', timedOut: true }), false)
   assert.equal(hostProcessSucceeded({ code: null, error: new Error('ENOENT') }), false)
+})
+
+test('host discovery health must belong to the teamlead entry', () => {
+  assert.equal(validateHostDiscovery('claude', 'other: √ Connected\nteamlead: √ Connected').ok, true)
+  assert.equal(validateHostDiscovery('claude', 'other: √ Connected\nteamlead: × Failed').ok, false)
+  assert.equal(validateHostDiscovery('claude', 'teamlead: Not connected').ok, false)
+  assert.equal(validateHostDiscovery('claude', 'teamlead: Disconnected').ok, false)
+  assert.equal(validateHostDiscovery('claude', 'other: √ Connected').ok, false)
+  assert.equal(validateHostDiscovery('codex', 'teamlead\nenabled: true').ok, true)
+  assert.equal(validateHostDiscovery('codex', 'teamlead\nenabled: false').ok, false)
+  assert.equal(validateHostDiscovery('codex', 'teamlead\nenabled: false\ndisabled').ok, false)
 })
 
 test('evidence redaction handles JSON, TOML and environment assignments', () => {

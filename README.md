@@ -144,7 +144,7 @@ npx -y @xiangyixie/teamlead setup --host codex --backend codex
 npx -y @xiangyixie/teamlead setup --host claude --backend claude
 ```
 
-支持 `--host codex|claude|all`、`--dry-run`、`--no-agents-md`、`--cwd`、`--state-dir`。Codex 改 `~/.codex/config.toml` 和 `AGENTS.md`；Claude Code 改 `~/.claude.json` 和 `~/.claude/CLAUDE.md`。修改前都会备份，重复执行只更新 teamlead 自己的配置块。
+支持 `--host codex|claude|all`、`--dry-run`、`--no-agents-md`、`--cwd`、`--state-dir`。Codex 改 `~/.codex/config.toml` 和 `AGENTS.md`；Claude Code 默认改 `~/.claude.json` 和 `~/.claude/CLAUDE.md`。设置 `CODEX_HOME` / `CLAUDE_CONFIG_DIR` 时分别写入对应配置目录。修改前都会备份，重复执行只更新 teamlead 自己的配置块；`--dry-run` 不写入、不备份。
 
 自动调度很保守：两条以上独立工作线、跨多个文件、长跑任务才会起 run；一次问答或一个小改动直接做。不想让某个宿主自动派活，setup 时加 `--no-agents-md`，或删掉指令文件里 `<!-- teamlead:begin -->` 到 `<!-- teamlead:end -->` 的块；单次对话里说“别用 teamlead”也会生效。移除 MCP：Codex 用 `codex mcp remove teamlead`，Claude Code 用 `claude mcp remove teamlead`，或直接删掉对应配置。
 
@@ -157,7 +157,7 @@ npm run acceptance:host-mcp -- --host codex --mode run
 npm run acceptance:host-mcp -- --host claude --mode list
 ```
 
-脚本分别记录 setup 幂等与备份、MCP stdio 握手、宿主实际工具调用和真实子代理 run。Codex 使用临时 `CODEX_HOME`，复制的认证文件在结束后删除；Claude 使用临时 strict MCP 配置和隔离的 setup HOME，不改真实 `~/.claude.json`。`--mode list` 只验证 `teamlead_list`，`--mode run` 还会通过宿主启动一个至少两个子任务的真实 run、调用 `teamlead_status` 并核对 `hello.txt`。证据默认保留在系统临时目录；任一层未通过时退出码非零。未登录时，setup/握手可能通过，但宿主工具调用会明确标为 blocked，不能算作端到端成功。
+脚本分别记录 dry-run 零写入、setup 幂等与备份、宿主 MCP 发现、MCP stdio 握手、宿主实际工具调用和真实子代理 run。Codex 使用临时 `CODEX_HOME`，复制的认证文件在结束后删除；Claude 使用临时 strict MCP 配置和隔离的 HOME / `CLAUDE_CONFIG_DIR`，不改真实 `~/.claude.json` 或会话目录。`--mode list` 只验证 `teamlead_list`，`--mode run` 还会通过宿主启动一个至少两个子任务的真实 run、调用 `teamlead_status` 并核对 `hello.txt`。证据默认保留在系统临时目录；任一层未通过时退出码非零。未登录时，setup/握手可能通过，但宿主工具调用会明确标为 blocked，不能算作端到端成功。
 
 Windows 非交互运行 Codex 时，如工具调用停在 `user cancelled MCP tool call`，验收命令会使用 `--dangerously-bypass-approvals-and-sandbox`；只应在一次性隔离工作区使用。手工自动化也需显式选择该参数或等效的审批策略。
 
