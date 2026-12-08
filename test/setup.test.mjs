@@ -280,7 +280,7 @@ test('MSYS HOME and CODEX_HOME resolve to real Windows drives', () => {
   assert.equal(resolveHostPath('/c/Users/alice', { platform: 'win32' }), 'C:\\Users\\alice')
   assert.equal(resolveHostPath('/d/work/team lead', { platform: 'win32' }), 'D:\\work\\team lead')
   assert.throws(() => resolveHostPath('/home/alice', { platform: 'win32' }), /MSYS/u)
-  const paths = resolveSetupPaths({}, { HOME: '/c/Users/alice', CODEX_HOME: '/c/Users/alice/.codex', USERPROFILE: 'D:\\wrong' })
+  const paths = resolveSetupPaths({}, { HOME: '/c/Users/alice', CODEX_HOME: '/c/Users/alice/.codex', USERPROFILE: 'D:\\wrong' }, { platform: 'win32' })
   assert.equal(paths.codex.config, 'C:\\Users\\alice\\.codex\\config.toml')
   assert.equal(paths.claude.config, 'C:\\Users\\alice\\.claude.json')
 })
