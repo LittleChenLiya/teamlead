@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.1 — 2026-12-08
+
+- Node 下限从 `>=24.9.0` 放宽到 `>=22.15.0`。真实下限是 22.15：`lib/usage.js` 要解 zstd 会话日志，而 `zlib.zstdDecompressSync` 从 22.15 才有，再低就静默读不出用量。
+- CI 矩阵改为 Node 22 与 24 两条都跑。
+- 验证：1555 项测试（1554 pass、1 skip、0 fail）、打包检查通过。
+
 ## 0.28.0 — 2026-12-06
 
 - 新增 `teamlead setup --host codex|claude|all`：注册 MCP 并写入保守的自动调度规则，支持 `--dry-run`、`--no-agents-md`、备份和幂等更新；无法安全迁移的宿主配置会明确拒绝，不覆盖其他 MCP。

@@ -1,6 +1,6 @@
 {
   "name": "@xiangyixie/teamlead",
-  "version": "0.28.0",
+  "version": "0.28.1",
   "description": "给 Codex、Claude Code 等 coding agent 的团队领班：拆解目标、并行执行、验收产物、断点续跑并汇总报告；也可作为 MCP、CLI 或 DSH 插件使用。",
   "author": "Admire (LittleChenLiya)",
   "type": "module",
