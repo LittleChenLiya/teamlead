@@ -151,7 +151,7 @@ No vale la pena para encargos que se resuelven con una sola llamada al modelo, p
 
 ## Requisitos del entorno
 
-- Node `>= 24.9.0`.
+- Node `>= 22.15.0`.
 - DeepSeek Harness `>= 0.2.2-rc.1 < 0.3.0`, con el base bundle (`tools`, `agents`, `subagents`).
 - Una ruta de modelo capaz de llamar herramientas, con la key ya puesta en el entorno.
 

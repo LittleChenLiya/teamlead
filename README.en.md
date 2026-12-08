@@ -17,7 +17,9 @@ npx -y @xiangyixie/teamlead setup --host claude
 npx -y @xiangyixie/teamlead run "Group feedback.csv into three themes and write a one-page release note into deliverables/" --backend codex
 ```
 
-Node ≥ 24.9, zero runtime dependencies, state stays local. `setup` backs up existing files first; add `--dry-run` to preview changes. For a direct run, `teamlead doctor` checks your backend.
+Node ≥ 22.15, zero runtime dependencies, state stays local. `setup` backs up existing files first; add `--dry-run` to preview changes. For a direct run, `teamlead doctor` checks your backend.
+
+The npm package is `@xiangyixie/teamlead`, published by the same author as the GitHub account [LittleChenLiya](https://github.com/LittleChenLiya).
 
 <img width="760" alt="One real run in DeepSeek Harness: one goal handed to the superagent, which runs it and returns the summary and artifacts in a session" src="https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif">
 
@@ -251,5 +253,7 @@ If it saves you the job of juggling sessions, a star keeps it going: [Star the r
 - [Full Chinese manual](README.zh.md) (every config key, troubleshooting, internals)
 - [Host compatibility](docs/host-compat.md)
 - [Changelog](CHANGELOG.md)
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
 MIT License

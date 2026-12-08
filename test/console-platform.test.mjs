@@ -186,7 +186,7 @@ test('share tokens are independent and read-only, market install is 501, and loc
   const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
   const item = {
     kind: 'skill', name: 'review-skill', displayName: 'Review Skill', description: 'Review only.',
-    version: '1.2.3', engines: { node: '>=24.9.0 <25', dsh: '>=0.2.2-rc.1 <0.3.0-0' },
+    version: '1.2.3', engines: { node: '>=22.15.0', dsh: '>=0.2.2-rc.1 <0.3.0-0' },
     commit: 'a'.repeat(40), sha256: 'b'.repeat(64), registry: DEFAULT_REGISTRY,
   }
   item.signature = { algorithm: 'ed25519', keyId: 'test-market',

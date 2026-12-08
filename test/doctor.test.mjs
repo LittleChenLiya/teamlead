@@ -76,7 +76,7 @@ async function createPackage(root, {
       './package.json': './package.json',
     },
     files,
-    engines: { node: '>=24.9.0' },
+    engines: { node: '>=22.15.0' },
     dsh: { bundle: { patch: './cordis.patch.yml' } },
   }
   await writeFile(root, 'package.json', `${JSON.stringify(manifest, null, 2)}\n`)

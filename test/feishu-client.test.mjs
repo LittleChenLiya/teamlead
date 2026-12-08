@@ -83,6 +83,9 @@ test('reply uses the original message endpoint, text content, and stable uuid', 
 })
 
 test('timeout is normalized and aborts the fake request without exposing its message', async () => {
+  // The client's timeout timer is unref'd and this fake transport holds no
+  // handle of its own, so Node 22 drains the loop before the abort fires.
+  const keepAlive = setTimeout(() => {}, 10_000)
   let caught
   const client = createFeishuClient({
     credentials: { appId: APP_ID, appSecret: APP_SECRET },
@@ -99,6 +102,8 @@ test('timeout is normalized and aborts the fake request without exposing its mes
     await client.getTenantAccessToken()
   } catch (error) {
     caught = error
+  } finally {
+    clearTimeout(keepAlive)
   }
   assert.ok(caught instanceof FeishuApiError)
   assert.equal(caught.code, 'timeout')

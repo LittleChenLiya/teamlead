@@ -151,7 +151,7 @@ export DEEPSEEK_API_KEY=sk-...      # PowerShell: $env:DEEPSEEK_API_KEY="sk-..."
 
 ## 환경 요구 사항
 
-- Node `>= 24.9.0`.
+- Node `>= 22.15.0`.
 - DeepSeek Harness `>= 0.2.2-rc.1 < 0.3.0`, 그리고 base bundle(`tools`, `agents`, `subagents`) 포함.
 - 도구를 호출할 수 있는 모델 라우트 하나, 그리고 key가 환경에 들어가 있을 것.
 

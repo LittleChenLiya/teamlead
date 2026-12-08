@@ -17,7 +17,9 @@ npx -y @xiangyixie/teamlead setup --host claude
 npx -y @xiangyixie/teamlead run "把 feedback.csv 的反馈归成三类高频问题，再写一页发布说明，放进 deliverables/" --backend codex
 ```
 
-Node ≥ 24.9，0 个运行时依赖，状态只写本地。`setup` 会先备份原配置；先加 `--dry-run` 可以只看会改什么。第一次直接跑用 `teamlead doctor` 检查后端。
+Node ≥ 22.15，0 个运行时依赖，状态只写本地。`setup` 会先备份原配置；先加 `--dry-run` 可以只看会改什么。第一次直接跑用 `teamlead doctor` 检查后端。
+
+npm 包名是 `@xiangyixie/teamlead`，和 GitHub 账号 [LittleChenLiya](https://github.com/LittleChenLiya) 是同一个作者发布的。
 
 <img width="760" alt="在 DeepSeek Harness 的超级智能体里一次真实运行：一句话目标，它接下任务跑完，结果和产物回到会话里" src="https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif">
 
@@ -252,5 +254,7 @@ dsh plugin --profile web add @xiangyixie/teamlead
 - [宿主兼容性](docs/host-compat.md)
 - [更新记录](CHANGELOG.md)
 - [English](README.en.md)
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
 MIT License
