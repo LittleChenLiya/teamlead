@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.LittleChenLiya/teamlead",
+  "description": "Splits one goal into parallel task lines, runs each in a local agent CLI, and merges one report.",
+  "title": "teamlead",
+  "repository": {
+    "url": "https://github.com/LittleChenLiya/teamlead",
+    "source": "github",
+    "id": "1457403444"
+  },
+  "websiteUrl": "https://github.com/LittleChenLiya/teamlead",
+  "version": "0.28.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@xiangyixie/teamlead",
+      "version": "0.28.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
