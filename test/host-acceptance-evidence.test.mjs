@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  hostFailureReason,
   hostProcessSucceeded,
   isSuccessfulCall,
   parseHostToolCalls,
@@ -77,6 +78,24 @@ test('host process must exit cleanly without timeout or signal', () => {
   assert.equal(hostProcessSucceeded({ code: 1, signal: null, timedOut: false }), false)
   assert.equal(hostProcessSucceeded({ code: 0, signal: 'SIGKILL', timedOut: true }), false)
   assert.equal(hostProcessSucceeded({ code: null, error: new Error('ENOENT') }), false)
+})
+
+test('Codex gateway failures are classified from model request output', () => {
+  const result = {
+    code: 1,
+    timedOut: false,
+    stdout: JSON.stringify({ type: 'error', message: 'Reconnecting 1/5 (unexpected status 502 Bad Gateway, url: http://127.0.0.1:57321/gw/codex/v1/responses?secret=first)' })
+      + '\n' + JSON.stringify({ type: 'turn.failed', error: { message: 'unexpected status 502 Bad Gateway: Unknown error, url: http://127.0.0.1:57321/gw/codex/v1/responses?secret=last' } })
+      + '\n' + JSON.stringify({ type: 'item.completed', item: { type: 'mcp_tool_call', error: 'unexpected status 403 Forbidden, url: https://minutes.example/mcp' } }),
+    stderr: 'ERROR other MCP worker: unexpected status 403 Forbidden, url: https://minutes.example/mcp',
+  }
+  const reason = hostFailureReason('codex', result)
+  assert.match(reason, /HTTP 502/u)
+  assert.match(reason, /127\.0\.0\.1:57321\/gw\/codex\/v1\/responses/u)
+  assert.doesNotMatch(reason, /secret=first|secret=last/u)
+  assert.doesNotMatch(reason, /minutes\.example|HTTP 403/u)
+  assert.match(hostFailureReason('codex', { ...result, timedOut: true }), /timed out after 900s/u)
+  assert.match(hostFailureReason('claude', result), /host process failed \(exit 1/u)
 })
 
 test('host discovery health must belong to the teamlead entry', () => {

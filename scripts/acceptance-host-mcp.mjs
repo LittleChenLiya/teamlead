@@ -24,6 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { resolveHostPath } from '../lib/setup.js'
 import {
+  hostFailureReason,
   hostProcessSucceeded,
   isSuccessfulCall,
   parseHostToolCalls,
@@ -394,10 +395,7 @@ const claudeLoggedOut = /Not logged in|Please run \/login/u.test(`${hostResult.s
 if (host === 'claude' && claudeLoggedOut) {
   evidence.blockers.push('Claude Code is not logged in; MCP registration and stdio handshake can still pass, but the host model cannot make a tool call.')
 } else if (!hostProcessSucceeded(hostResult)) {
-  const reason = hostResult.timedOut
-    ? `host timed out after ${timeoutSeconds}s`
-    : `host process failed (exit ${hostResult.code}, signal ${hostResult.signal ?? 'none'}): ${hostResult.error?.message ?? ''}`
-  evidence.blockers.push(reason)
+  evidence.blockers.push(hostFailureReason(host, hostResult, timeoutSeconds))
 } else if (!evidence.layers.hostToolCall.ok) {
   evidence.blockers.push(`host did not complete the requested MCP call (exit ${hostResult.code}); see host-stdout.log and host-stderr.log`)
 }

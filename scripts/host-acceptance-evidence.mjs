@@ -106,6 +106,41 @@ export function hostProcessSucceeded(result) {
   return result?.code === 0 && !result.error && !result.timedOut && !result.signal
 }
 
+/** Explain host/model transport failures without blaming teamlead MCP. */
+export function hostFailureReason(host, result, timeoutSeconds = 900) {
+  if (result?.timedOut) return `host timed out after ${timeoutSeconds}s`
+  if (host === 'codex') {
+    // Only structured host turn errors are model-request evidence. MCP
+    // transport errors commonly live on stderr and may use similar wording.
+    const messages = String(result?.stdout ?? '').split(/\r?\n/u).flatMap(line => {
+      if (!line.trim().startsWith('{')) return []
+      try {
+        const event = JSON.parse(line)
+        if (!['error', 'turn.failed'].includes(event?.type)) return []
+        return [event.message ?? event.error?.message ?? '']
+      } catch {
+        return []
+      }
+    })
+    let failure = null
+    for (const message of messages) {
+      for (const match of String(message).matchAll(/unexpected status\s+(\d{3})\s+[^"\n]*?url:\s*([^"\s)]+)/giu)) {
+        try {
+          const url = new URL(match[2])
+          if (!/\/(?:responses|chat\/completions)$/u.test(url.pathname)) continue
+          failure = { status: match[1], endpoint: `${url.origin}${url.pathname}` }
+        } catch {
+          // Ignore non-URL text; it cannot be attributed to a model endpoint.
+        }
+      }
+    }
+    if (failure) {
+      return `Codex model gateway/upstream returned HTTP ${failure.status} at ${failure.endpoint}; no successful host MCP call was evidenced`
+    }
+  }
+  return `host process failed (exit ${result?.code}, signal ${result?.signal ?? 'none'}): ${result?.error?.message ?? ''}`
+}
+
 /** A status read must refer to the same run and carry proof of its state. */
 export function validateStatusCall(call, runId) {
   if (!isSuccessfulCall(call)) return { ok: false, reason: 'status tool did not succeed' }
