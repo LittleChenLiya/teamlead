@@ -166,6 +166,19 @@ test('--no-agents-md only changes MCP, and paths with spaces are valid TOML/JSON
   await assert.rejects(fsp.access(path.join(f.claudeDir, 'CLAUDE.md')), /ENOENT/u)
 })
 
+test('--no-agents-md preserves existing instruction files byte for byte', async t => {
+  const f = await fixture(t)
+  const codexRules = '# Existing Codex rules\r\n\r\n- keep me\r\n'
+  const claudeRules = '# Existing Claude rules\n\n- keep me too\n'
+  await fsp.writeFile(path.join(f.codexHome, 'AGENTS.md'), codexRules)
+  await fsp.writeFile(path.join(f.claudeDir, 'CLAUDE.md'), claudeRules)
+  const result = await applySetup(options(f, { host: 'all', agentsMd: false }), {})
+  assert.equal(result.changes.length, 2)
+  assert.equal(result.changes.some(change => change.kind === 'instructions'), false)
+  assert.equal(await fsp.readFile(path.join(f.codexHome, 'AGENTS.md'), 'utf8'), codexRules)
+  assert.equal(await fsp.readFile(path.join(f.claudeDir, 'CLAUDE.md'), 'utf8'), claudeRules)
+})
+
 test('instruction update migrates the old English section without duplicating markers', () => {
   const old = 'Before\n\n## teamlead Scheduling\n\nold teamlead_run rules\n\n## Disk Space\n\nkeep disk\n'
   const migrated = updateInstructions(old)

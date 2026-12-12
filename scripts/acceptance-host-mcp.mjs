@@ -3,10 +3,12 @@
  * Real coding-agent host acceptance for the teamlead MCP server.
  *
  * Unlike test/mcp-server.test.mjs this starts the installed host CLI. It is
- * intentionally excluded from npm test: it needs a logged-in model and quota.
+ * intentionally excluded from npm test. Setup mode needs no model login;
+ * list/run modes need a logged-in model and quota.
  *
  *   node scripts/acceptance-host-mcp.mjs --host codex --mode run
  *   node scripts/acceptance-host-mcp.mjs --host claude --mode list
+ *   node scripts/acceptance-host-mcp.mjs --host codex --mode setup
  *
  * Codex gets an isolated CODEX_HOME outside the evidence directory and a copy
  * of auth.json; the whole temporary home is removed on exit. Claude gets a
@@ -24,6 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { resolveHostPath } from '../lib/setup.js'
 import {
+  containsConfigBlock,
   hostFailureReason,
   hostProcessSucceeded,
   isSuccessfulCall,
@@ -46,7 +49,8 @@ function flag(name) {
   return process.argv.includes(name)
 }
 if (flag('--help') || flag('-h')) {
-  console.log(`用法：node scripts/acceptance-host-mcp.mjs --host codex|claude [--mode list|run]
+  console.log(`用法：node scripts/acceptance-host-mcp.mjs --host codex|claude [--mode setup|list|run]
+  --mode setup       只验证 setup、发现和 MCP 握手，不调用模型（默认 list）
   --dir <目录>       证据目录（默认系统临时目录，始终保留）
   --timeout <秒>     宿主模型调用上限（默认 900）`)
   process.exit(0)
@@ -66,7 +70,7 @@ await fsp.mkdir(tempParent, { recursive: true })
 await fsp.mkdir(workspace, { recursive: true })
 await fsp.mkdir(stateDir, { recursive: true })
 assert.ok(['codex', 'claude'].includes(host), '--host 只能是 codex 或 claude')
-assert.ok(['list', 'run'].includes(mode), '--mode 只能是 list 或 run')
+assert.ok(['setup', 'list', 'run'].includes(mode), '--mode 只能是 setup、list 或 run')
 
 const evidence = {
   ok: false,
@@ -253,7 +257,8 @@ if (!flag('--skip-setup')) {
     if (host === 'claude') {
       await fsp.writeFile(path.join(claudeConfigDir, '.claude.json'), JSON.stringify({
         projects: { acceptance: { history: [] } },
-        mcpServers: { other: { command: 'other-acceptance-server' } },
+        theme: 'acceptance-dark',
+        mcpServers: { other: { command: 'other-acceptance-server', args: ['--keep'] } },
       }, null, 2), 'utf8')
     }
     const setupArgs = [
@@ -263,13 +268,33 @@ if (!flag('--skip-setup')) {
     const configFile = host === 'codex'
       ? path.join(codexHome, 'config.toml')
       : path.join(claudeConfigDir, '.claude.json')
+    const instructionsFile = host === 'codex'
+      ? path.join(codexHome, 'AGENTS.md')
+      : path.join(claudeConfigDir, 'CLAUDE.md')
+    const otherTable = '[mcp_servers.teamlead-acceptance-other]\ncommand = "node"\nargs = ["--version"]\n'
+    if (host === 'codex') {
+      const existing = await fsp.readFile(configFile, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return ''
+        throw error
+      })
+      const seed = `${existing.replaceAll('\r\n', '\n')}\n${otherTable}`
+      await fsp.writeFile(configFile, seed.replaceAll('\n', '\r\n'), 'utf8')
+    }
+    const instructionsBefore = '# teamlead acceptance\n\nKeep these instruction bytes unchanged.\n'
+    await fsp.writeFile(instructionsFile, instructionsBefore, 'utf8')
     const beforeDryRun = await fsp.readFile(configFile)
+    const beforeDocument = host === 'claude' ? JSON.parse(beforeDryRun.toString('utf8')) : null
     const dryRun = await runProcess(process.execPath, [...setupArgs, '--dry-run'], { env: setupEnv, timeoutMs: 60_000 })
     const afterDryRun = await fsp.readFile(configFile)
     assert.equal(dryRun.code, 0, `dry-run failed: ${dryRun.stderr}`)
     assert.equal(createHash('sha256').update(beforeDryRun).digest('hex'), createHash('sha256').update(afterDryRun).digest('hex'), 'dry-run modified the host config')
+    assert.equal(await fsp.readFile(instructionsFile, 'utf8'), instructionsBefore, 'dry-run modified instructions')
     const setup = await runProcess(process.execPath, setupArgs, { env: setupEnv, timeoutMs: 60_000 })
+    const afterFirst = await fsp.readFile(configFile)
     const second = await runProcess(process.execPath, setupArgs, { env: setupEnv, timeoutMs: 60_000 })
+    const afterSecond = await fsp.readFile(configFile)
+    assert.ok(afterFirst.equals(afterSecond), 'repeat setup changed the config bytes')
+    assert.equal(await fsp.readFile(instructionsFile, 'utf8'), instructionsBefore, '--no-agents-md changed existing instructions')
     await save('setup-dry-run.log', `${dryRun.stdout}\n${dryRun.stderr}`)
     await save('setup-first.log', `${setup.stdout}\n${setup.stderr}`)
     await save('setup-second.log', `${second.stdout}\n${second.stderr}`)
@@ -280,16 +305,38 @@ if (!flag('--skip-setup')) {
     assert.equal(setup.code, 0, `first setup failed: ${setup.stderr}`)
     assert.equal(second.code, 0, `second setup failed: ${second.stderr}`)
     assert.match(second.stdout, /未变化/u, 'repeat setup was not idempotent')
-    assert.ok(backups.length >= 1, 'setup did not back up the existing config')
+    assert.equal(backups.length, 1, `expected one backup from the first write, found ${backups.length}`)
+    const backupBytes = await fsp.readFile(path.join(backupDir, backups[0]))
+    assert.ok(backupBytes.equals(beforeDryRun), 'backup does not match the exact pre-setup config bytes')
+    let otherMcpPreserved = false
     if (host === 'codex') {
       assert.ok(/\[mcp_servers\.teamlead\]/u.test(configText), 'teamlead MCP table is missing')
+      assert.ok(containsConfigBlock(configText, otherTable), 'setup changed another MCP table')
+      const otherDiscovery = await runHost(['mcp', 'get', 'teamlead-acceptance-other'], { env: setupEnv, timeoutMs: 90_000 })
+      await save('other-mcp-discovery.log', `${otherDiscovery.stdout}\n${otherDiscovery.stderr}`)
+      assert.ok(hostProcessSucceeded(otherDiscovery), `other MCP discovery exited ${otherDiscovery.code}`)
+      assert.match(otherDiscovery.stdout, /teamlead-acceptance-other/u)
+      assert.equal(validateHostDiscovery('codex', otherDiscovery.stdout).ok, true, 'other MCP is not enabled after setup')
+      otherMcpPreserved = true
     } else {
       const saved = JSON.parse(configText)
-      assert.ok(saved.mcpServers.other, 'setup removed another MCP server')
-      assert.ok(saved.projects.acceptance, 'setup removed project state')
+      assert.deepEqual(saved.mcpServers.other, beforeDocument.mcpServers.other, 'setup changed another MCP server')
+      assert.deepEqual(saved.projects, beforeDocument.projects, 'setup removed project state')
+      assert.equal(saved.theme, beforeDocument.theme, 'setup removed an unrelated top-level field')
       assert.ok(saved.mcpServers.teamlead?.args?.includes(mcpBin), 'Claude teamlead MCP args are missing')
+      otherMcpPreserved = true
     }
-    evidence.layers.setup = { ok: true, dryRunUnchanged: true, idempotent: true, backups: backups.length, isolated: true }
+    evidence.layers.setup = {
+      ok: true,
+      dryRunUnchanged: true,
+      instructionsUntouched: true,
+      idempotent: true,
+      repeatConfigUnchanged: true,
+      backupMatchesOriginal: true,
+      otherMcpPreserved,
+      backups: backups.length,
+      isolated: true,
+    }
   } catch (error) {
     const message = redactEvidence(error.message)
     evidence.layers.setup = { ok: false, error: message }
@@ -319,6 +366,26 @@ try {
   evidence.blockers.push(`MCP handshake failed: ${redactEvidence(error.message)}`)
 }
 
+if (mode === 'setup') {
+  evidence.ok = evidence.layers.setup?.ok === true
+    && evidence.layers.discovery?.ok === true
+    && evidence.layers.handshake?.ok === true
+    && evidence.blockers.length === 0
+  evidence.durationMs = Date.now() - startedAt
+  await save('acceptance.json', JSON.stringify(evidence, null, 2))
+  if (codexHome) rmSync(codexHome, { recursive: true, force: true, maxRetries: 3 })
+  if (claudeHome) rmSync(claudeHome, { recursive: true, force: true, maxRetries: 3 })
+  console.log(JSON.stringify({
+    ok: evidence.ok,
+    host,
+    mode,
+    layers: Object.fromEntries(Object.entries(evidence.layers).map(([key, value]) => [key, value ? value.ok : null])),
+    setup: evidence.layers.setup,
+    blockers: evidence.blockers.map(redactEvidence),
+    evidenceDir,
+  }, null, 2))
+  if (!evidence.ok) process.exitCode = 1
+} else {
 const prompt = mode === 'list'
   ? '请调用 MCP 工具 teamlead_list，参数 {"limit":1}。不要创建 run，不要使用 shell 代替工具。完成后报告工具是否成功以及返回的 runs 数量。'
   : `请调用 MCP 工具 teamlead_run，goal 为：在当前目录创建 hello.txt，内容只有一行 teamlead-mcp-ok，然后读取该文件核对内容；不要做其他任务。maxSubtasks 传 2，waitSeconds 传 900。工具返回后，再调用 teamlead_status 查询返回的 runId，waitSeconds=0。最后只根据工具结果报告 runId、status、子任务数和文件是否正确。不要用 shell 代替 teamlead_run。`
@@ -417,10 +484,11 @@ const summary = {
   ok: evidence.ok,
   host,
   mode,
-  layers: Object.fromEntries(Object.entries(evidence.layers).map(([key, value]) => [key, value?.ok ?? false])),
+  layers: Object.fromEntries(Object.entries(evidence.layers).map(([key, value]) => [key, value ? value.ok : null])),
   realRun: evidence.layers.realRun,
   blockers: evidence.blockers.map(redactEvidence),
   evidenceDir,
 }
 console.log(redactEvidence(JSON.stringify(summary, null, 2)))
 if (!evidence.ok) process.exitCode = 1
+}

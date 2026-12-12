@@ -161,6 +161,12 @@ export function validateStatusCall(call, runId) {
   return { ok: true }
 }
 
+/** Compare a preserved TOML block independently of the file's CRLF style. */
+export function containsConfigBlock(configText, block) {
+  const normalize = text => String(text ?? '').replaceAll('\r\n', '\n')
+  return normalize(configText).includes(normalize(block))
+}
+
 /** Discovery health must belong to teamlead, not another configured server. */
 export function validateHostDiscovery(host, output) {
   const lines = String(output ?? '').split(/\r?\n/u)

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  containsConfigBlock,
   hostFailureReason,
   hostProcessSucceeded,
   isSuccessfulCall,
@@ -96,6 +97,12 @@ test('Codex gateway failures are classified from model request output', () => {
   assert.doesNotMatch(reason, /minutes\.example|HTTP 403/u)
   assert.match(hostFailureReason('codex', { ...result, timedOut: true }), /timed out after 900s/u)
   assert.match(hostFailureReason('claude', result), /host process failed \(exit 1/u)
+})
+
+test('preserved config block comparison accepts CRLF and rejects changed values', () => {
+  const block = '[mcp_servers.other]\ncommand = "node"\nargs = ["--version"]\n'
+  assert.equal(containsConfigBlock(`model = "x"\r\n\r\n${block.replaceAll('\n', '\r\n')}`, block), true)
+  assert.equal(containsConfigBlock(block.replace('node', 'changed'), block), false)
 })
 
 test('host discovery health must belong to the teamlead entry', () => {

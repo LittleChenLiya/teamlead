@@ -155,14 +155,15 @@ Auto-dispatch stays conservative: it starts a run for two or more independent wo
 
 Restart the host and state the goal directly; naming teamlead is optional. `teamlead_run` / `resume` first sends a very short backend probe by default. Known login, gateway or quota failures stop before creating a doomed run; skip with `preflight: false` or CLI `--no-preflight`.
 
-Real host acceptance requires a logged-in host CLI and model quota, and is intentionally not part of `npm test`:
+Real host acceptance is intentionally not part of `npm test`. `--mode setup` needs no model login; `list` and `run` modes require a logged-in host CLI and model quota:
 
 ```bash
 npm run acceptance:host-mcp -- --host codex --mode run
 npm run acceptance:host-mcp -- --host claude --mode list
+npm run acceptance:host-mcp -- --host codex --mode setup
 ```
 
-The script records dry-run's zero writes, setup idempotence/backups, host MCP discovery, the MCP stdio handshake, an actual host tool call, and a real worker run separately. Codex gets a temporary `CODEX_HOME`; its copied auth file is deleted afterwards. Claude gets a temporary strict MCP config and isolated HOME / `CLAUDE_CONFIG_DIR`, leaving the real `~/.claude.json` and session directories untouched. `--mode list` only calls `teamlead_list`; `--mode run` also starts a real run with at least two subtasks through the host, calls `teamlead_status`, and verifies `hello.txt`. Evidence is retained under the system temp directory by default, and any failed layer makes the command exit non-zero. When Claude is logged out, setup/handshake may pass while the host tool call remains explicitly blocked; that is not an end-to-end pass.
+The script records dry-run's zero writes, setup idempotence/backups, host MCP discovery, the MCP stdio handshake, an actual host tool call, and a real worker run separately. It verifies that the backup is byte-identical to the pre-setup config, a second setup leaves config bytes unchanged, existing instruction files stay untouched with `--no-agents-md`, and another MCP server plus Claude project/top-level state survive. Codex gets a temporary `CODEX_HOME`; its copied auth file is deleted afterwards. Claude gets a temporary strict MCP config and isolated HOME / `CLAUDE_CONFIG_DIR`, leaving the real `~/.claude.json` and session directories untouched. `--mode setup` verifies setup, discovery and handshake without a model login or quota; `--mode list` also calls `teamlead_list`; `--mode run` additionally starts a real run with at least two subtasks through the host, calls `teamlead_status`, and verifies `hello.txt`. Evidence is retained under the system temp directory by default, and any failed layer makes the command exit non-zero. When Claude is logged out or the Codex gateway returns 502, setup/handshake may pass while the host tool call remains explicitly blocked; that is not an end-to-end pass.
 
 On Windows headless Codex, a tool call can stop at `user cancelled MCP tool call` unless an approval policy is selected. The acceptance command uses `--dangerously-bypass-approvals-and-sandbox` for this purpose; use it only in the disposable workspace. Manual automation needs the same flag or an equivalent explicit approval policy.
 
