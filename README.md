@@ -1,171 +1,171 @@
-[English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md)
+[中文](README.zh.md) | English | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md)
 
 # teamlead
 
-给 Codex、Claude Code 等 coding agent 配一个团队领班：一句目标，拆成并行任务线，跑完验收产物、断点续跑，最后合并成一份报告。
+A team lead for Codex, Claude Code and other coding agents: one goal becomes parallel task lines, verified artifacts, resumable runs and one merged report.
 
-同一个引擎提供 `teamlead` 命令行、MCP 工具和 DeepSeek Harness 插件。你的 agent 负责理解和调用，teamlead 负责调度、执行和留下可恢复的运行记录。
+The same engine ships as the `teamlead` CLI, an MCP server and a DeepSeek Harness plugin. Your agent understands and calls; teamlead schedules, executes and keeps a recoverable record.
 
 [![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
 ```bash
-# 接入 Codex 和/或 Claude Code：注册 MCP，并写入“何时自动派活”的全局规则
+# Connect Codex and/or Claude Code: register MCP and the auto-dispatch rules
 npx -y @xiangyixie/teamlead setup --host codex
 npx -y @xiangyixie/teamlead setup --host claude
 
-# 不接宿主，直接跑一条目标
-npx -y @xiangyixie/teamlead run "把 feedback.csv 的反馈归成三类高频问题，再写一页发布说明，放进 deliverables/" --backend codex
+# Or run a goal directly without a host
+npx -y @xiangyixie/teamlead run "Group feedback.csv into three themes and write a one-page release note into deliverables/" --backend codex
 ```
 
-Node ≥ 22.15，0 个运行时依赖，状态只写本地。`setup` 会先备份原配置；先加 `--dry-run` 可以只看会改什么。第一次直接跑用 `teamlead doctor` 检查后端。
+Node ≥ 22.15, zero runtime dependencies, state stays local. `setup` backs up existing files first; add `--dry-run` to preview changes. For a direct run, `teamlead doctor` checks your backend.
 
-npm 包名是 `@xiangyixie/teamlead`，和 GitHub 账号 [LittleChenLiya](https://github.com/LittleChenLiya) 是同一个作者发布的。
+The npm package is `@xiangyixie/teamlead`, published by the same author as the GitHub account [LittleChenLiya](https://github.com/LittleChenLiya).
 
-<img width="760" alt="在 DeepSeek Harness 的超级智能体里一次真实运行：一句话目标，它接下任务跑完，结果和产物回到会话里" src="https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif">
+<img width="760" alt="One real run in DeepSeek Harness: one goal handed to the superagent, which runs it and returns the summary and artifacts in a session" src="https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/demo.gif">
 
-## 它替你省掉什么
+## What it takes off your plate
 
-|  | 手动开多个会话 | teamlead |
+|  | Several sessions by hand | teamlead |
 | --- | --- | --- |
-| 派活 | 逐个写 prompt、重讲项目背景 | 一句目标，它按依赖拆线路 |
-| 进度 | 切窗口挨个看，自己记谁在哪一步 | 每条线的进度回到同一处 |
-| 中断 | 关掉窗口、宿主重启就断 | 状态落盘，重启后接着跑 |
-| 越界 | 出了事才看见 | 动手前停一次，写清来源、路径、理由 |
-| 收货 | 自己复制、拼凑、写汇总 | 按本次工作目录校验产物，再出一份汇总 |
+| Dispatch | Write each prompt, re-explain the project | One goal, split by dependency |
+| Progress | Switch windows, remember who is where | Every line reports into one place |
+| Interruption | Closing a window or restarting the host loses the thread | State is on disk, the run resumes |
+| Blast radius | You notice after the fact | It stops before acting, naming source, path, reason |
+| Delivery | Copy, stitch, write the summary yourself | Artifacts are checked against the run's working directory, then summarized |
 
-这五行里如果有你每天在做的，点个 Star 支持一下。
+If these five rows are what your day looks like, a star helps.
 
-和宿主自带子 agent 的区别：计划、并发、验收和汇总是一份可恢复的运行记录，宿主重启或进程被杀，都从原计划接着跑。
+Unlike a host's built-in subagents: the plan, the parallelism, the acceptance checks and the merged report are one resumable run record. Restart the host or kill the process, and it continues from the same plan.
 
-## 这条命令做什么
+## What that command does
 
-它按这个顺序做事：
+What happens, in order:
 
-1. 读一遍工作目录，把目标拆成能并行的子任务。
-2. 用你机器上已经装好、已经登录的 agent 命令跑子任务（默认 `claude`，也可以 `--backend codex` 或 `--backend opencode`）。
-3. 盯每条线的进度；失败的留下原因，不假装成功。
-4. 合并成一份报告，直接打印出来。
+1. It reads the working directory and splits the goal into subtasks that can run at the same time.
+2. It runs them with an agent CLI you already installed and logged in (default `claude`, or `--backend codex` / `--backend opencode`).
+3. It watches each line; a failure keeps its reason instead of claiming success.
+4. It merges everything into one report and prints it.
 
-进度和报告都写在 `~/.teamlead/state`，进程被杀掉也能接着跑：
-
-```bash
-teamlead status <runId> --wait 600   # 接着等，直到结束或超时
-teamlead resume <runId>              # 进程被杀掉后，从记录下来的计划接着跑
-teamlead report <runId>              # 只打印合并报告
-teamlead cancel <runId>              # 停掉还在跑的
-teamlead list                        # 最近的运行
-teamlead doctor                      # 用的是哪个命令、状态存在哪
-```
-
-`doctor` 会列出 `claude` / `codex` / `opencode` 找不找得到，找不到时用的是不是桌面版自带的那个。子 agent 用的是这些命令自己的登录状态，teamlead 不存 key。
-
-### OpenCode：装了桌面版就能用
-
-`opencode` 桌面版安装包里带了一份 CLI，Windows 上 teamlead 会自动找到它，不用另外装、也不用加进 PATH：
+Progress and reports live under `~/.teamlead/state`, so a killed process can be picked up again:
 
 ```bash
-teamlead run "把 feedback.csv 归成三类问题，写进 deliverables/" --backend opencode
+teamlead status <runId> --wait 600   # keep waiting until it ends or times out
+teamlead resume <runId>              # continue from the recorded plan after a crash
+teamlead report <runId>              # print the merged report only
+teamlead cancel <runId>              # stop the lines that are still running
+teamlead list                        # recent runs
+teamlead doctor                      # which command is used, where state lives
 ```
 
-它用的是 `opencode run --auto --format json`：`--auto` 让子 agent 不用等你点同意就能改文件，`--format json` 让 token 和花费能记下来。桌面版里登录过的账号直接生效。
+`doctor` lists whether `claude` / `codex` / `opencode` are found, and when it falls back to the copy a desktop app installed. Child agents use those CLIs' own login state; teamlead never stores a key.
 
-如果 `opencode` 已经在 PATH 上（比如 `npm i -g opencode-ai`），用的就是 PATH 上那个。
+### OpenCode: the desktop app already brings a CLI
 
-### 换别的 agent 命令
-
-`claude`、`codex`、`opencode` 是内置的三家。别的命令用 `--agent-command` 接，整条命令也可以放进 `TEAMLEAD_AGENT_COMMAND`。规则只有一条：命令从 stdin 读到 prompt，把答案写到 stdout。
+The OpenCode desktop installer ships a CLI. On Windows teamlead finds it by itself, with nothing extra to install and nothing to add to PATH:
 
 ```bash
-teamlead run "把 README 翻译成英文" --agent-command "my-agent"
+teamlead run "Group the feedback in feedback.csv into three themes, put them in deliverables/" --backend opencode
 ```
 
-下面两行按官方文档写。我这台机器上没有这两个命令，第一次用请先拿一句话的小目标试：
+It runs `opencode run --auto --format json`: `--auto` lets the child edit files without a permission prompt nobody can answer, and `--format json` is what makes tokens and cost readable. The account you logged into in the desktop app applies as is.
 
-| 命令 | 写法 | 说明 |
+If `opencode` is already on PATH (say `npm i -g opencode-ai`), that copy is used instead.
+
+### Bring your own agent command
+
+`claude`, `codex` and `opencode` are built in. Anything else goes through `--agent-command`, or the `TEAMLEAD_AGENT_COMMAND` env var. There is one rule: the command reads the prompt from stdin and writes the answer to stdout.
+
+```bash
+teamlead run "translate the README into English" --agent-command "my-agent"
+```
+
+The lines below follow each project's own docs. Neither command is installed on this machine, so start with a one-line goal when you try one:
+
+| CLI | How to wire it | Notes |
 | --- | --- | --- |
-| Gemini CLI | `--agent-command "gemini"` | 把内容管道给它就是非交互模式，答案直接打印。要它真去改文件得加 `--yolo`（全自动批准），不加只给建议 |
-| Qwen Code | `--agent-command "qwen"` | 和 Gemini CLI 同源，管道输入同样按非交互处理；`-p "..."` 也能用，但 prompt 得写在参数里 |
+| Gemini CLI | `--agent-command "gemini"` | Piping into `gemini` is its headless mode and the answer goes to stdout. Add `--yolo` for it to actually edit files; without it you only get advice |
+| Qwen Code | `--agent-command "qwen"` | Same lineage as Gemini CLI, piped input is treated as headless input too; `-p "..."` works as well, but the prompt then has to sit in the argument |
 
-有的命令不读 stdin，只认一个放 prompt 的文件（例如 `aider`）：把命令里的那段换成 `{prompt_file}`，teamlead 会先把 prompt 写进临时文件，再把路径填进去，跑完删掉。
+Some commands take no stdin and only accept a file holding the message (for example `aider`). Write `{prompt_file}` in the command line instead: teamlead writes the prompt to a temp file, substitutes its path, and removes the file afterwards.
 
 ```bash
-teamlead run "把 note.md 改成分步清单" --agent-command "aider --message-file {prompt_file} --yes-always"
+teamlead run "turn note.md into a step list" --agent-command "aider --message-file {prompt_file} --yes-always"
 ```
 
-这些命令的输出一律按纯文本读；能读出用量的只有 claude 的 JSON 和 opencode 的事件流，其余几家的 token 数记不到。没列到的命令（Cursor CLI、Crush 等）只要满足上面那一条也能接；我没装过的不替它们编参数。
+Output from these commands is read as plain text; only the claude JSON envelope and the opencode event stream carry usage, so token counts for the rest are recorded as unknown. Commands not listed here (Cursor CLI, Crush, …) work as long as they satisfy the rule above; no flags are made up for the ones I have not installed.
 
-`Qoder`、`Trae`、`DeepSeek Harness`、`Codex++`、`ChatGPT`、`豆包` 这些装的是图形界面，没有能从命令行调起的入口，接不上——teamlead 要的是一条能读 stdin、写 stdout 的命令。
+Qoder, Trae, DeepSeek Harness, Codex++, ChatGPT and 豆包 are graphical apps with nothing to call from a terminal, so they cannot be a backend: teamlead needs a command that reads stdin and writes stdout.
 
-### 子 agent 走别的网关
+### Point the child at another gateway
 
-`claude` / `codex` 被配成走宿主或公司的网关时，headless 跑会挂在那个入口上。用 `--agent-env` 只给这次运行换路由，不动全局配置：
+When `claude` or `codex` is configured to go through a host-only gateway, a headless run hangs on that route. `--agent-env` changes the route for one run without touching the global config:
 
 ```bash
-teamlead run "把 README 翻译成英文" --backend codex \
+teamlead run "translate the README" --backend codex \
   --agent-env CODEX_HOME=/path/to/relay-codex \
   --agent-env OPENAI_API_KEY=sk-...
 ```
 
-那个 `CODEX_HOME` 里放一份只给这次运行用的 `config.toml`：`base_url` 指向支持 Responses API 的中转地址，`env_key` 写 `OPENAI_API_KEY`，key 由上面那条命令传进去。
+Put a one-off `config.toml` in that `CODEX_HOME`: `base_url` points at a relay that speaks the Responses API, and `env_key = "OPENAI_API_KEY"` makes the key arrive from the flag above.
 
-`--agent-env` 可以重复，`KEY=VALUE` 要写成一段。它会出现在进程列表里，长期密钥优先用父进程已有的环境变量，别直接写在命令行。
+`--agent-env` repeats, and `KEY=VALUE` stays one argument. Values show up in the process list; for anything long-lived, prefer a key already present in the parent environment over a flag.
 
-## 一次真实运行
+## One real run
 
-`--backend codex`，让它在空目录里把 `hello.txt` 写出来：
+`--backend codex` in an empty directory, told to write `hello.txt`:
 
 ```
-$ teamlead run "在当前目录创建 hello.txt，内容写 teamlead ok。" --backend codex
-[teamlead] 已开始 20261204T021135-aa53
-20261204T021135-aa53  completed  2/2 子任务完成
+$ teamlead run "create hello.txt here with the text teamlead ok" --backend codex
+[teamlead] started 20261204T021135-aa53
+20261204T021135-aa53  completed  2/2 subtasks done
 
-- 创建文本文件：已完成，hello.txt 的内容为 teamlead ok（11 字节）。
-- 核对文件内容：已确认文件存在且内容符合要求。
+- Create the text file: done, hello.txt contains "teamlead ok" (11 bytes).
+- Check the contents: the file exists and matches what was asked.
 ```
 
-跑到一半把进程杀掉，第二天回来接着跑：
+Kill it halfway, come back later:
 
 ```
 $ teamlead list
-20261204T021325-d6ef  interrupted  0/1 子任务完成  host process stopped while the run was active
+20261204T021325-d6ef  interrupted  0/1 subtasks done  host process stopped while the run was active
 
 $ teamlead resume 20261204T021325-d6ef
-20261204T021325-d6ef  completed  1/1 子任务完成
+20261204T021325-d6ef  completed  1/1 subtasks done
 ```
 
-`note.md` 里就是这次要的内容，子任务只做了必要的那几件事。
+The output above is from a real terminal, not edited by hand beyond translating the Chinese report.
 
-规划阶段默认每 30 秒报告等待状态；单次总上限 180 秒，连续 90 秒没有任何子 agent 输出会提前终止并重试。慢模型或代理持续输出时不会被空闲限制误杀。可用 `--planner-timeout <秒>` 和 `--planner-idle-timeout <秒>` 调整，`0` 分别表示关闭对应限制。独立 CLI 的运行记录不会提示使用不存在的 `superagent_answer`；终态运行也不会继续列出已被假设路径绕过的待答问题。
+Planning reports progress every 30 seconds. The default total limit is 180 seconds per attempt, and 90 seconds without any child output stops an idle attempt early for retry. Continuous output from a slow model is not treated as idleness. Tune with `--planner-timeout <seconds>` and `--planner-idle-timeout <seconds>`; `0` disables the corresponding limit. Standalone CLI guidance never points to a nonexistent `superagent_answer`, and terminal runs no longer show planner questions that were bypassed by the assumptions path.
 
-## 接入 Codex / Claude Code（MCP）
+## Connect Codex / Claude Code (MCP)
 
-一条命令完成接入；它会注册 teamlead MCP，并写入自动调度规则：
+One command registers the MCP server and installs the auto-dispatch rules:
 
 ```bash
 npx -y @xiangyixie/teamlead setup --host codex --backend codex
 npx -y @xiangyixie/teamlead setup --host claude --backend claude
 ```
 
-支持 `--host codex|claude|all`、`--dry-run`、`--no-agents-md`、`--cwd`、`--state-dir`。Codex 改 `~/.codex/config.toml` 和 `AGENTS.md`；Claude Code 默认改 `~/.claude.json` 和 `~/.claude/CLAUDE.md`。设置 `CODEX_HOME` / `CLAUDE_CONFIG_DIR` 时分别写入对应配置目录。修改前都会备份，重复执行只更新 teamlead 自己的配置块；`--dry-run` 不写入、不备份。
+Options: `--host codex|claude|all`, `--dry-run`, `--no-agents-md`, `--cwd`, `--state-dir`. Codex uses `~/.codex/config.toml` and `AGENTS.md`; Claude Code uses `~/.claude.json` and `~/.claude/CLAUDE.md` by default. `CODEX_HOME` / `CLAUDE_CONFIG_DIR` redirect them to the corresponding profile directories. Existing files are backed up, and repeat runs only update teamlead's own block; `--dry-run` writes nothing and creates no backups.
 
-自动调度很保守：两条以上独立工作线、跨多个文件、长跑任务才会起 run；一次问答或一个小改动直接做。不想让某个宿主自动派活，setup 时加 `--no-agents-md`，或删掉指令文件里 `<!-- teamlead:begin -->` 到 `<!-- teamlead:end -->` 的块；单次对话里说“别用 teamlead”也会生效。移除 MCP：Codex 用 `codex mcp remove teamlead`，Claude Code 用 `claude mcp remove teamlead`，或直接删掉对应配置。
+Auto-dispatch stays conservative: it starts a run for two or more independent workstreams, cross-file changes or long-running jobs, while a single answer or small edit stays in the current agent. Use `--no-agents-md` to skip the rules, remove the `<!-- teamlead:begin -->` … `<!-- teamlead:end -->` block, or say "do not use teamlead for this request". To unregister MCP: `codex mcp remove teamlead`, `claude mcp remove teamlead`, or delete the config entry.
 
-重启宿主后，直接说目标即可，不必点名 teamlead。`teamlead_run` / `resume` 默认先做一次极短的后端检查，未登录、网关不通或额度用尽时不会创建一个注定失败的 run；可用 `preflight: false` 或 CLI 的 `--no-preflight` 跳过。
+Restart the host and state the goal directly; naming teamlead is optional. `teamlead_run` / `resume` first sends a very short backend probe by default. Known login, gateway or quota failures stop before creating a doomed run; skip with `preflight: false` or CLI `--no-preflight`.
 
-真实宿主验收（需要已登录的宿主 CLI 和模型额度，不会并入 `npm test`）：
+Real host acceptance requires a logged-in host CLI and model quota, and is intentionally not part of `npm test`:
 
 ```bash
 npm run acceptance:host-mcp -- --host codex --mode run
 npm run acceptance:host-mcp -- --host claude --mode list
 ```
 
-脚本分别记录 dry-run 零写入、setup 幂等与备份、宿主 MCP 发现、MCP stdio 握手、宿主实际工具调用和真实子代理 run。Codex 使用临时 `CODEX_HOME`，复制的认证文件在结束后删除；Claude 使用临时 strict MCP 配置和隔离的 HOME / `CLAUDE_CONFIG_DIR`，不改真实 `~/.claude.json` 或会话目录。`--mode list` 只验证 `teamlead_list`，`--mode run` 还会通过宿主启动一个至少两个子任务的真实 run、调用 `teamlead_status` 并核对 `hello.txt`。证据默认保留在系统临时目录；任一层未通过时退出码非零。未登录时，setup/握手可能通过，但宿主工具调用会明确标为 blocked，不能算作端到端成功。
+The script records dry-run's zero writes, setup idempotence/backups, host MCP discovery, the MCP stdio handshake, an actual host tool call, and a real worker run separately. Codex gets a temporary `CODEX_HOME`; its copied auth file is deleted afterwards. Claude gets a temporary strict MCP config and isolated HOME / `CLAUDE_CONFIG_DIR`, leaving the real `~/.claude.json` and session directories untouched. `--mode list` only calls `teamlead_list`; `--mode run` also starts a real run with at least two subtasks through the host, calls `teamlead_status`, and verifies `hello.txt`. Evidence is retained under the system temp directory by default, and any failed layer makes the command exit non-zero. When Claude is logged out, setup/handshake may pass while the host tool call remains explicitly blocked; that is not an end-to-end pass.
 
-Windows 非交互运行 Codex 时，如工具调用停在 `user cancelled MCP tool call`，验收命令会使用 `--dangerously-bypass-approvals-and-sandbox`；只应在一次性隔离工作区使用。手工自动化也需显式选择该参数或等效的审批策略。
+On Windows headless Codex, a tool call can stop at `user cancelled MCP tool call` unless an approval policy is selected. The acceptance command uses `--dangerously-bypass-approvals-and-sandbox` for this purpose; use it only in the disposable workspace. Manual automation needs the same flag or an equivalent explicit approval policy.
 
-### 其他 MCP 宿主 / 手动配置
+### Other MCP hosts / manual config
 
-Cursor 等支持 MCP 的宿主仍可手动添加：
+Cursor and other MCP hosts can add the server manually:
 
 ```json
 {
@@ -175,21 +175,21 @@ Cursor 等支持 MCP 的宿主仍可手动添加：
 }
 ```
 
-它暴露六个工具：`teamlead_run`、`teamlead_status`、`teamlead_resume`、`teamlead_list`、`teamlead_report`、`teamlead_cancel`。模型可以用 `waitSeconds` 等结果，也可以先拿 `runId` 再回来查；已完成的 quick 问答会作为“早期答复”提前返回，不必等最慢的文件任务。
+Six tools are exposed: `teamlead_run`, `teamlead_status`, `teamlead_resume`, `teamlead_list`, `teamlead_report`, `teamlead_cancel`. A model can pass `waitSeconds` to wait for a result, or take the `runId` and check back later. Completed quick answers arrive as early answers while slower file tasks are still running.
 
-### 装成 Claude Code 插件
+### Install as a Claude Code plugin
 
-不想手写上面那段配置，就把这个仓库当成插件市场装一次：装好自动挂上同一个 MCP 服务，另外多六个斜杠命令。
+If you would rather not paste that config, install this repository as a plugin marketplace: the same MCP server is mounted for you, plus six slash commands.
 
 ```bash
 claude plugin marketplace add LittleChenLiya/teamlead
 claude plugin install teamlead@teamlead
 ```
 
-然后直接在自己的对话里派活：
+Then dispatch work from your own conversation:
 
 ```
-/teamlead:run 把 feedback.csv 的反馈归成三类高频问题，写进 deliverables/
+/teamlead:run Group the feedback in feedback.csv into three themes, then write a one-page release note into deliverables/
 /teamlead:list
 /teamlead:status 20261204T021135-aa53
 /teamlead:report 20261204T021135-aa53
@@ -197,63 +197,62 @@ claude plugin install teamlead@teamlead
 /teamlead:cancel 20261204T021325-d6ef
 ```
 
-插件里没有另一套实现，就是几个命令文件和一份 `.mcp.json`，服务仍然是 `npx -y @xiangyixie/teamlead mcp` 那一个。
+The plugin carries no second implementation: a few command files and one `.mcp.json`, still pointing at `npx -y @xiangyixie/teamlead mcp`.
 
-## 在 DeepSeek Harness 里用
+## Use it inside DeepSeek Harness
 
-装成插件后，侧边栏多一个「超级智能体」入口：每条任务线的进度、你中途补的要求、审批卡和产物都在同一条对话里，宿主重启后接着跑。
+Installed as a plugin, the sidebar gains a **Superagent** entry: every task line's progress, your mid-run corrections, approval cards and artifacts stay in one conversation, and a host restart resumes the run.
 
 ```bash
 dsh plugin --profile web add @xiangyixie/teamlead
 ```
 
-装完重启 DSH。插件跟当前会话走同一条模型路由，不用另配 key。
+Restart DSH afterwards. The plugin runs on the session's model route, so no extra API key.
 
-### 任务线卡：几条活一起跑
+### Task lines: several jobs at once
 
-![控制台对话里的任务线卡](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/console-task-lines.png)
+![Task lines in the console conversation](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/console-task-lines.png)
 
-### 全部完成：汇总与产物
+### All done: summary and artifacts
 
-![全部完成的汇总与产物](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/console-summary.png)
+![Summary and artifacts once everything finished](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/console-summary.png)
 
-### 需要你点头时，才出现一张卡
+### A card appears only when you need to decide
 
-![等待决定的审批卡](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/approval-card.png)
+![An approval card waiting for a decision](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/approval-card.png)
 
-## 已经做到的
+## What it does today
 
-- 简单任务直接做；复杂任务拆成可并行的子任务，默认最多四条同时跑。
-- 先读仓库本体（模块、入口、依赖、约定），派活前知道该动哪里；不调付费模型，不改源码。
-- 每条线的进度、你补的要求和产物都在同一条对话里；独立运行时它们落在状态目录里，随时能翻。
-- 任务结束写决策、踩过的坑和下一步；下次规划前带上相关的。笔记可搜、可改、可删，每条带时间和来源。
-- 用户画像默认开启，存事实、偏好和带理由的决策，跨项目复用，单独存放。
-- 浏览器和 Windows 桌面控制在后台跑，不抢焦点；危险动作仍要你确认。
-- 声明的产物按工作目录校验，找不到就报错并写清找过哪些目录，不把「我写好了」当完成。
-- 长任务能续：goal 模式有机器检查和轮次判定，定时任务按计划触发，宿主重启后继续。
-- 花销有上限，跑完打印成本；调用记录和产物一起留在本地。
+- Simple goals are executed directly; complex ones become parallel subtasks, four at a time by default.
+- Reads the repository ontology (modules, entry points, dependencies, conventions) before dispatching, so it knows where the work goes. No paid model calls, no source changes.
+- Progress, your added requirements, and artifacts stay in one conversation; standalone, the same records land in the state directory where you can read them later.
+- Each run records decisions, dead ends, and next steps; the relevant ones come back before the next plan. Notes are searchable, editable, deletable, timestamped and sourced.
+- A user profile is on by default: facts, preferences, and decisions with their reasons, stored separately and reused across projects.
+- Browser and Windows desktop control run in the background without stealing focus. Dangerous actions still need your approval.
+- Declared artifacts are verified against the working directory; a missing file is an error that names the directories searched, not a claim of success.
+- Long work resumes: goal mode has machine checks and round limits, cron tasks fire on schedule, and a host restart does not end the run.
+- Spending is capped, the cost is printed, and the call log stays next to the artifacts.
 
-## 边界
+## Boundaries
 
-- 一次调用就能答完的活，用它是负收益。
-- 子任务只支持一层委派；独立运行时不存凭据，直接用你已装的 agent 命令登录状态。
-- 本地控制台只监听 `127.0.0.1`，启动时生成新 token，请求要带 `Authorization: Bearer`，Host 头不是本机地址直接拒绝。
-- 桌面控制默认在后台操作；需要绕过确认的提权动作，要你在卡上点同意。
+- A job one model call can answer is a net loss here.
+- Subtasks are delegated one level deep. Standalone runs use the installed CLI's own login; teamlead stores no credentials.
+- The local console listens on `127.0.0.1` only, mints a new token on every start, requires `Authorization: Bearer`, and rejects any Host header that is not loopback.
+- Desktop control works in the background; an elevated action that bypasses confirmation needs your click on the card.
 
-## 从旧名升级
+## Upgrading from the old name
 
-这个项目原来叫 `dsh-superagent`，包名是 `@xiangyixie/dsh-superagent`。现在对外统一叫 teamlead，安装名是 `@xiangyixie/teamlead`；已装好的旧包继续可用，升级时先 `remove` 再 `add`。DSH 里的插件 id、工具名（`superagent_*`）和状态目录都没变，旧会话和旧状态不用迁移。
+This project was called `dsh-superagent`, published as `@xiangyixie/dsh-superagent`. It is now teamlead, published as `@xiangyixie/teamlead`. Existing installs keep working; to upgrade, `remove` first and then `add`. The plugin id inside DSH, the tool names (`superagent_*`) and the state directory are unchanged, so old sessions and old state need no migration.
 
-两个名字都能装：新包 `@xiangyixie/teamlead` 已发布，旧包在 npm 上标记为 deprecated 并指向新包。
+Both names install: `@xiangyixie/teamlead` is live, and the old package is marked deprecated on npm with a pointer to the new one.
 
-## 文档
+## Docs
 
-如果它替你把多个会话之间的调度省下来了，点个 Star 让这件事继续做下去：[Star](https://github.com/LittleChenLiya/teamlead)
+If it saves you the job of juggling sessions, a star keeps it going: [Star the repo](https://github.com/LittleChenLiya/teamlead)
 
-- [完整中文手册](README.zh.md)（配置项、故障排查、内部结构）
-- [宿主兼容性](docs/host-compat.md)
-- [更新记录](CHANGELOG.md)
-- [English](README.en.md)
+- [Full Chinese manual](README.zh.md) (every config key, troubleshooting, internals)
+- [Host compatibility](docs/host-compat.md)
+- [Changelog](CHANGELOG.md)
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 

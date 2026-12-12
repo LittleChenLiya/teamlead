@@ -1,4 +1,4 @@
-[中文](README.md) | English | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md)
+[中文](README.zh.md) | English | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md)
 
 # teamlead
 
