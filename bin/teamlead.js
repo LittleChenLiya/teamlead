@@ -348,7 +348,7 @@ async function main(argv) {
     log: message => process.stderr.write(`[teamlead] ${message}\n`),
   }).init()
 
-  if (options.command === 'run') {
+  if (options.command === 'run' || options.command === 'demo') {
     const started = await runtime.start(options.goal, {
       ...(options.maxSubtasks ? { overrides: { maxSubtasks: options.maxSubtasks } } : {}),
     })

@@ -104,6 +104,21 @@ test('teamlead runs a goal and a second process reads the report back', async t 
   assert.match(report.stdout, /子任务已经执行/u)
 })
 
+test('teamlead demo starts the built-in read-only run and links the project', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const result = await startBin('teamlead.js', [
+    'demo',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+  ]).done
+  assert.equal(result.code, 0, result.stderr)
+  assert.match(result.stderr, /已开始 \d{8}T\d{6}-[a-z0-9]+/)
+  assert.match(result.stdout, /子任务已经执行/u)
+  assert.match(result.stdout, /https:\/\/github\.com\/LittleChenLiya\/teamlead/)
+})
+
 test('teamlead-mcp answers a session and finishes a run over stdio', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const input = [

@@ -9,13 +9,13 @@
     "id": "1457403444"
   },
   "websiteUrl": "https://github.com/LittleChenLiya/teamlead",
-  "version": "0.28.4",
+  "version": "0.28.5",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@xiangyixie/teamlead",
-      "version": "0.28.4",
+      "version": "0.28.5",
       "transport": {
         "type": "stdio"
       },
