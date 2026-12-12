@@ -6,7 +6,7 @@ A team lead for Codex, Claude Code and other coding agents: one goal becomes par
 
 The same engine ships as the `teamlead` CLI, an MCP server and a DeepSeek Harness plugin. Your agent understands and calls; teamlead schedules, executes and keeps a recoverable record.
 
-[![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![MCP Registry](https://img.shields.io/badge/MCP-Registry-2f81f7)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.LittleChenLiya/teamlead) [![Glama score](https://glama.ai/mcp/servers/LittleChenLiya/teamlead/badges/score.svg)](https://glama.ai/mcp/servers/LittleChenLiya/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
+[![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![MCP Registry](https://img.shields.io/badge/MCP-Registry-2f81f7)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.LittleChenLiya/teamlead) [![Glama score](https://glama.ai/mcp/servers/LittleChenLiya/teamlead/badges/score.svg)](https://glama.ai/mcp/servers/LittleChenLiya/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com) [![Listed in Awesome MCP Servers](https://sagargupta.online/awesome-mcp-servers/badge.svg)](https://github.com/Sagargupta16/awesome-mcp-servers)
 
 ```bash
 # First run: a read-only repo tour; uses your existing Claude/Codex login
