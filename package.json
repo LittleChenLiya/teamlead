@@ -1,6 +1,6 @@
 {
   "name": "@xiangyixie/teamlead",
-  "version": "0.28.5",
+  "version": "0.28.6",
   "description": "Parallel team lead for Claude Code, Codex and OpenCode: dependency-aware task lines, verified artifacts, resumable runs and one merged report. CLI, MCP server and DSH plugin.",
   "author": "Admire (LittleChenLiya)",
   "type": "module",

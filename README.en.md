@@ -20,7 +20,7 @@ npx -y @xiangyixie/teamlead setup --host claude
 npx -y @xiangyixie/teamlead run "Group feedback.csv into three themes and write a one-page release note into deliverables/" --backend codex
 ```
 
-Node ≥ 22.15, zero runtime dependencies, state stays local. `demo` sends three read-only analysis tasks through the selected backend; run `teamlead doctor` first to check it. `setup` backs up existing files first; add `--dry-run` to preview changes.
+Node ≥ 22.15, zero runtime dependencies, state stays local. `demo` starts a read-only repository tour through the selected backend; run `teamlead doctor` first to check it. `setup` backs up existing files first; add `--dry-run` to preview changes.
 
 The npm package is `@xiangyixie/teamlead`, published by the same author as the GitHub account [LittleChenLiya](https://github.com/LittleChenLiya).
 

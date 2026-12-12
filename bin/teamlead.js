@@ -55,14 +55,33 @@ run 的选项：
 ${SETUP_USAGE}`
 
 const DEFAULT_WAIT_SECONDS = 3600
-/** Read-only first-run goal; keep it aligned with the console's example. */
-const DEMO_GOAL = [
-  '先跑一遍看看：读这个仓库，同时做三件事，结论直接写在回答里，不要改任何文件。',
-  '1) 列出主要模块和入口，各自负责什么；',
-  '2) 说清发布流程：版本号在哪改、怎么打包、怎么发；',
-  '3) 给出跑测试的命令，并指出新环境最容易踩的两个坑。',
-  '最后合成一页上手说明，三部分各留一句结论。',
-].join('\n')
+/** Read-only first-run goals; keep the Chinese one aligned with the console example. */
+const DEMO_GOALS = Object.freeze({
+  zh: [
+    '先跑一遍看看：读这个仓库，同时做三件事，结论直接写在回答里，不要改任何文件。',
+    '1) 列出主要模块和入口，各自负责什么；',
+    '2) 说清发布流程：版本号在哪改、怎么打包、怎么发；',
+    '3) 给出跑测试的命令，并指出新环境最容易踩的两个坑。',
+    '最后合成一页上手说明，三部分各留一句结论。',
+  ].join('\n'),
+  en: [
+    'First-run evaluation: read this repository and investigate three areas. Put your conclusions in the answer and do not modify any files.',
+    '1) List the main modules and entry points and explain what each one does.',
+    '2) Explain the release process: where versions are changed, how the package is built and how it is published.',
+    '3) Give the test commands and call out two pitfalls for a new environment.',
+    'Finish with a one-page getting-started summary, with one conclusion for each area.',
+  ].join('\n'),
+})
+
+function demoLanguage(env) {
+  const explicit = env.TEAMLEAD_LANG || env.LC_ALL || env.LC_MESSAGES || env.LANG || env.LANGUAGE
+  if (explicit) return /^zh(?:[-_]|$)/i.test(explicit.trim()) ? 'zh' : 'en'
+  try {
+    return /^zh(?:-|$)/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? 'zh' : 'en'
+  } catch {
+    return 'en'
+  }
+}
 /** How often the CLI looks for a finished quick subtask while it waits. */
 const EARLY_POLL_SECONDS = 5
 
@@ -199,7 +218,7 @@ export function parseArgs(argv) {
     }
     throw new UsageError(`多出来的参数：${arg}`)
   }
-  if (options.command === 'demo') options.goal = DEMO_GOAL
+  if (options.command === 'demo') options.goal = DEMO_GOALS[demoLanguage(process.env)]
   return options
 }
 
@@ -283,7 +302,7 @@ async function main(argv) {
   if (options.command === 'doctor') return runDoctor(options)
   const commands = new Set(['run', 'demo', 'status', 'resume', 'list', 'report', 'cancel'])
   if (!commands.has(options.command)) throw new UsageError(`未知命令 ${options.command}`)
-  if (options.command === 'demo' && options.goal !== DEMO_GOAL) {
+  if (options.command === 'demo' && options.goal !== DEMO_GOALS.zh && options.goal !== DEMO_GOALS.en) {
     throw new UsageError('demo 不接受目标参数；直接运行 teamlead demo')
   }
   // Validate required arguments before spending a model call on preflight or
@@ -306,7 +325,7 @@ async function main(argv) {
   // A custom command is written by hand and its failure text is unreadable, so
   // it is probed only by the run itself; a named backend is what has a login to
   // check and a gateway that can be closed.
-  if ((options.command === 'run' || options.command === 'resume')
+  if ((options.command === 'run' || options.command === 'demo' || options.command === 'resume')
     && options.preflight && !hasCustomAgentCommand({
       backend: options.backend,
       agentCommand: options.agentCommand,
@@ -359,7 +378,10 @@ async function main(argv) {
       : await waitForTerminalStreaming(runtime, started.id, options.waitSeconds)
     const code = await printRun(runtime, run, options)
     if (options.command === 'demo' && code === 0 && !options.json) {
-      process.stdout.write('\n示例跑完了。觉得有用可以给 teamlead 一个 star：https://github.com/LittleChenLiya/teamlead\n')
+      const thanks = demoLanguage(env) === 'zh'
+        ? '\n示例跑完了。觉得有用可以给 teamlead 一个 star：https://github.com/LittleChenLiya/teamlead\n'
+        : '\nDemo complete. If this saves you time, a star helps: https://github.com/LittleChenLiya/teamlead\n'
+      process.stdout.write(thanks)
     }
     return code
   }
