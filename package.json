@@ -1,7 +1,7 @@
 {
   "name": "@xiangyixie/teamlead",
-  "version": "0.28.2",
-  "description": "给 Codex、Claude Code 等 coding agent 的团队领班：拆解目标、并行执行、验收产物、断点续跑并汇总报告；也可作为 MCP、CLI 或 DSH 插件使用。",
+  "version": "0.28.3",
+  "description": "Parallel team lead for Claude Code, Codex and OpenCode: dependency-aware task lines, verified artifacts, resumable runs and one merged report. CLI, MCP server and DSH plugin.",
   "author": "Admire (LittleChenLiya)",
   "type": "module",
   "repository": {
@@ -179,12 +179,22 @@
     "autonomous",
     "subagent",
     "multi-agent",
+    "agent-orchestration",
     "orchestration",
     "coding-agent",
-    "codex",
+    "coding-agents",
+    "parallel-agents",
     "claude-code",
+    "claude-code-plugin",
+    "codex",
+    "codex-cli",
+    "opencode",
     "mcp",
-    "cli"
+    "mcp-server",
+    "model-context-protocol",
+    "developer-tools",
+    "cli",
+    "resume"
   ],
   "license": "MIT",
   "dsh": {
