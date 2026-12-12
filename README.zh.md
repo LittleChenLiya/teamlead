@@ -102,7 +102,7 @@ export DEEPSEEK_API_KEY=sk-...      # PowerShell: $env:DEEPSEEK_API_KEY="sk-..."
 
 **能不能不装桌面端？**
 
-能。也可以连 DSH 一起不装：用上面的 `npx -y @xiangyixie/teamlead run`，或者接成 MCP 工具。装 DSH 时，`dsh --profile web` 起的本地宿主同样有控制台、任务线和审批卡；桌面端只是多了侧边栏入口，省去记地址。
+能。也可以连 DSH 一起不装：先跑 `npx -y @xiangyixie/teamlead doctor` 检查本机 Claude Code / Codex / OpenCode，再用 `npx -y @xiangyixie/teamlead demo` 执行一个只读的仓库导览示例，或者用 `run` 跑自己的目标、接成 MCP 工具。装 DSH 时，`dsh --profile web` 起的本地宿主同样有控制台、任务线和审批卡；桌面端只是多了侧边栏入口，省去记地址。
 
 **开销大概多少？**
 

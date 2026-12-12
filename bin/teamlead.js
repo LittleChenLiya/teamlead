@@ -23,6 +23,7 @@ import { readVersion, runMcp } from './teamlead-mcp.js'
 const USAGE = `用法：teamlead <命令> [参数]
 
   teamlead run "<目标>"        拆解目标、并行执行，最后打印合并报告
+  teamlead demo               跑一个不改文件的只读示例（使用当前 agent 登录）
   teamlead status <runId>      查看一次运行；加 --wait <秒> 等到结束
   teamlead list                列出最近的运行
   teamlead report <runId>      只打印合并报告
@@ -54,6 +55,14 @@ run 的选项：
 ${SETUP_USAGE}`
 
 const DEFAULT_WAIT_SECONDS = 3600
+/** Read-only first-run goal; keep it aligned with the console's example. */
+const DEMO_GOAL = [
+  '先跑一遍看看：读这个仓库，同时做三件事，结论直接写在回答里，不要改任何文件。',
+  '1) 列出主要模块和入口，各自负责什么；',
+  '2) 说清发布流程：版本号在哪改、怎么打包、怎么发；',
+  '3) 给出跑测试的命令，并指出新环境最容易踩的两个坑。',
+  '最后合成一页上手说明，三部分各留一句结论。',
+].join('\n')
 /** How often the CLI looks for a finished quick subtask while it waits. */
 const EARLY_POLL_SECONDS = 5
 
@@ -181,12 +190,16 @@ export function parseArgs(argv) {
       options.goal = arg
       continue
     }
+    if (options.command === 'demo') {
+      throw new UsageError('demo 不接受目标参数；直接运行 teamlead demo')
+    }
     if (!options.runId) {
       options.runId = arg
       continue
     }
     throw new UsageError(`多出来的参数：${arg}`)
   }
+  if (options.command === 'demo') options.goal = DEMO_GOAL
   return options
 }
 
@@ -265,11 +278,14 @@ async function main(argv) {
   }
   if (options.help || !options.command) {
     process.stdout.write(`${USAGE}\n`)
-    return options.command ? 0 : 2
+    return options.command || options.help ? 0 : 2
   }
   if (options.command === 'doctor') return runDoctor(options)
-  const commands = new Set(['run', 'status', 'resume', 'list', 'report', 'cancel'])
+  const commands = new Set(['run', 'demo', 'status', 'resume', 'list', 'report', 'cancel'])
   if (!commands.has(options.command)) throw new UsageError(`未知命令 ${options.command}`)
+  if (options.command === 'demo' && options.goal !== DEMO_GOAL) {
+    throw new UsageError('demo 不接受目标参数；直接运行 teamlead demo')
+  }
   // Validate required arguments before spending a model call on preflight or
   // creating state for a command that cannot run.
   if (options.command === 'run' && !options.goal.trim()) {
@@ -341,7 +357,11 @@ async function main(argv) {
     const run = options.json || options.waitSeconds <= 0
       ? await waitForTerminal(runtime, started.id, options.waitSeconds)
       : await waitForTerminalStreaming(runtime, started.id, options.waitSeconds)
-    return printRun(runtime, run, options)
+    const code = await printRun(runtime, run, options)
+    if (options.command === 'demo' && code === 0 && !options.json) {
+      process.stdout.write('\n示例跑完了。觉得有用可以给 teamlead 一个 star：https://github.com/LittleChenLiya/teamlead\n')
+    }
+    return code
   }
 
   if (options.command === 'status') {

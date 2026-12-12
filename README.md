@@ -9,15 +9,18 @@ The same engine ships as the `teamlead` CLI, an MCP server and a DeepSeek Harnes
 [![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![MCP Registry](https://img.shields.io/badge/MCP-Registry-2f81f7)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.LittleChenLiya/teamlead) [![Glama score](https://glama.ai/mcp/servers/LittleChenLiya/teamlead/badges/score.svg)](https://glama.ai/mcp/servers/LittleChenLiya/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
 ```bash
+# First run: a read-only repo tour; uses your existing Claude/Codex login
+npx -y @xiangyixie/teamlead demo
+
 # Connect Codex and/or Claude Code: register MCP and the auto-dispatch rules
 npx -y @xiangyixie/teamlead setup --host codex
 npx -y @xiangyixie/teamlead setup --host claude
 
-# Or run a goal directly without a host
+# Or run your own goal directly without a host
 npx -y @xiangyixie/teamlead run "Group feedback.csv into three themes and write a one-page release note into deliverables/" --backend codex
 ```
 
-Node ≥ 22.15, zero runtime dependencies, state stays local. `setup` backs up existing files first; add `--dry-run` to preview changes. For a direct run, `teamlead doctor` checks your backend.
+Node ≥ 22.15, zero runtime dependencies, state stays local. `demo` sends three read-only analysis tasks through the selected backend; run `teamlead doctor` first to check it. `setup` backs up existing files first; add `--dry-run` to preview changes.
 
 The npm package is `@xiangyixie/teamlead`, published by the same author as the GitHub account [LittleChenLiya](https://github.com/LittleChenLiya).
 
