@@ -144,9 +144,9 @@ check-release: 1 version mismatch(es)
 # 第 3 轮改动记录：worktree 中被忽略的声明产物静默丢失
 
 - 开始：2026-12-15 01:57:20 CST
-- 结束：2026-12-15 02:06:18 CST（测试时间另计，见下）
+- 结束：2026-12-15 02:07:17 CST（`npm run check` 一次 143s，共跑两轮）
 - 分支：`sprint/round3-worktree-artifacts`，基线 `5ce7c4d`（main）
-- PR：（占位，见本文件末尾「红队审查」）
+- PR：[#26](https://github.com/LittleChenLiya/teamlead/pull/26)
 
 ## 起点问题（由测试工程师只读复现，结论直接采信）
 
