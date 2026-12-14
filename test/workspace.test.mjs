@@ -418,6 +418,61 @@ test('an uncommitted edit inside a worker output holds that branch', async () =>
   assert.equal(await fsp.readFile(path.join(work.dir, 'notes.txt'), 'utf8'), 'worker\n')
 })
 
+test('a file staged for deletion holds the branch back instead of failing the merge', async () => {
+  // `git diff HEAD` alone only compares the working tree with HEAD. A `git rm`
+  // leaves neither a file nor a worktree difference, so the guard saw a clean
+  // path, let the merge recreate the file, and the user's removal was silently
+  // undone — or, when git refused, turned into a raw stderr line. The index is
+  // read too, so a staged change is the same `skipped` as an unstaged one.
+  const repo = await makeRepo()
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-staged-delete', index: 1 })
+  await fsp.writeFile(path.join(work.dir, 'notes.txt'), 'worker\n', 'utf8')
+  await manager.harvest({ dir: work.dir, branch: work.branch, index: 1 })
+
+  await git(repo, ['rm', '-q', '--', 'notes.txt'])
+  assert.equal((await git(repo, ['status', '--porcelain'])).trim(), 'D  notes.txt')
+
+  const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+  assert.equal(outcomes[0].status, 'skipped', outcomes[0].detail)
+  assert.deepEqual(outcomes[0].files, ['notes.txt'])
+  // The actionable remedy, not the raw merge failure.
+  assert.match(outcomes[0].detail, /local \(or ignored\) files in notes\.txt/)
+  assert.match(outcomes[0].detail, /git stash push -u --all/)
+  assert.doesNotMatch(outcomes[0].detail, /fatal:|error:/)
+  // The removal is still staged and the branch still holds the worker's bytes.
+  assert.equal((await git(repo, ['status', '--porcelain'])).trim(), 'D  notes.txt')
+  assert.equal(await fsp.readFile(path.join(work.dir, 'notes.txt'), 'utf8'), 'worker\n')
+})
+
+test('an untracked symlink is never treated as run-owned output', {
+  skip: process.platform === 'win32' ? 'creating a file symlink needs a privilege the runners do not grant' : false,
+}, async () => {
+  // Backing a path up with readFile follows the link, and writing the bytes back
+  // after a failed merge leaves a regular file where a symlink was. Same bytes
+  // therefore cannot make a symlink removable: it is held back instead.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-link-file', index: 1 })
+    await fsp.writeFile(path.join(work.dir, 'link.txt'), 'shared bytes\n', 'utf8')
+    assert.equal((await manager.harvest({ dir: work.dir, branch: work.branch, index: 1 })).status, 'committed')
+
+    await fsp.writeFile(path.join(repo, 'target.txt'), 'shared bytes\n', 'utf8')
+    await fsp.symlink('target.txt', path.join(repo, 'link.txt'))
+    assert.equal((await fsp.lstat(path.join(repo, 'link.txt'))).isSymbolicLink(), true)
+
+    const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+    assert.equal(outcomes[0].status, 'skipped', outcomes[0].detail)
+    assert.deepEqual(outcomes[0].files, ['link.txt'])
+    // The link is untouched: not replaced by the file the branch committed.
+    assert.equal((await fsp.lstat(path.join(repo, 'link.txt'))).isSymbolicLink(), true)
+    assert.equal(await fsp.readFile(path.join(repo, 'target.txt'), 'utf8'), 'shared bytes\n')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
 test('an untracked file identical to the branch is treated as this run’s output', async () => {
   const repo = await makeRepo()
   const manager = managerFor(repo)
