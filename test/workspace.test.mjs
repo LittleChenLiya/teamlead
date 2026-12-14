@@ -900,8 +900,11 @@ test('a worker commit holding a credential file is refused instead of merged', a
     assert.equal(await fsp.access(path.join(repo, '.env')).then(() => true, () => false), false)
     assert.match(await git(repo, ['rev-parse', '--verify', work.branch]), /^[0-9a-f]{40}/)
     const worktrees = await git(repo, ['worktree', 'list', '--porcelain'])
-    // `mkdtemp` mixes case into the random suffix, so both sides are normalized.
-    assert.ok(normalize(worktrees).includes(normalize(work.dir)), `the kept worktree is still registered: ${worktrees}`)
+    // The path is printed in the platform's own form — forward slashes and its
+    // own casing on Windows — so the branch line is the stable proof that the
+    // worktree is still registered; the directory itself is checked separately.
+    assert.ok(worktrees.includes(`branch refs/heads/${work.branch}`), `the kept worktree is still registered: ${worktrees}`)
+    assert.equal((await fsp.stat(work.dir)).isDirectory(), true)
   } finally {
     await fsp.rm(repo, { recursive: true, force: true })
   }
