@@ -568,10 +568,10 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 
 ## 第 6 轮：worktree 守卫的缓冲、凭据与白名单残留
 
-- 分支：`sprint/round6-worktree-residuals`，基线 `main` 7ec5438（PR #27 合入后；PR #28 未合入，本轮不以它为基础）
+- 分支：`sprint/round6-worktree-residuals`，开工基线 `main` 7ec5438（PR #27 合入后）；#28 合入后 rebase 到 `d4c817a`，冲突只在本文件尾部的第 5 / 第 6 轮记录，两侧都保留、按编号排序
 - PR：#29（未合并，等复审）
 - 开始：2026-12-15T04:57:07+08:00
-- 结束：2026-12-15T05:12:00+08:00（代码与文档）；PR CI 收尾 2026-12-15T05:28:00+08:00
+- 结束：2026-12-15T05:12:00+08:00（代码与文档）；rebase 到 `d4c817a` 与复跑：2026-12-15T05:41:33+08:00
 
 ### 起点问题
 
@@ -613,7 +613,7 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 
 ### 测试
 
-新增 5 个用例（`test/workspace.test.mjs` 4 个，`test/orchestrator.test.mjs` 1 个），1613 → 1618：
+新增 5 个用例（`test/workspace.test.mjs` 4 个，`test/orchestrator.test.mjs` 1 个），rebase 前 1613 → 1618，rebase 到 `d4c817a` 后 1620 → 1625：
 
 - `a large untracked tree does not overflow the merge guard`：无 `.gitignore` 的仓库里 300 个 160 字符名未跟踪文件放进 `node_modules/`，`maxBuffer` 缩到 12 KiB（旧实现的 status 输出约 56 KB），`mergeAll` 仍 `merged`，主 checkout 拿到 worker 的改动。文件名长度压到 160 是为了不撞 Windows 路径上限；溢出是字节问题，缩小缓冲同样能证明。
 - `an untracked directory only blocks the paths that really exist`：主 checkout 有未跟踪 `generated/keep.txt`，worker A 分支改同路径（内容不同）→ `skipped`、本地字节不变；worker B 分支只新增 `generated/fresh.txt` → `merged`。这一条是给前缀匹配兜「误判」的：改前改后都应通过，改坏成「整目录拦截」会失败。
@@ -623,28 +623,28 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 
 对旧实现的失败验证：把 `lib/` 还原到 7ec5438 后跑这 5 条，4 条失败（N1 缓冲、N2 两条、N3 一条）。剩下 1 条（`only blocks the paths`）在旧实现上也通过，它防的是新逻辑「整目录拦截」的误判，不是旧缺陷的回归。
 
-PR CI 第一次（56a1995）两个 windows job 都失败在同一条 N2 用例的收尾断言：`git worktree list` 在 Windows 上用正斜杠和自己的大小写打印路径，按路径子串判断不成立（ubuntu 通过）。改为断言 `branch refs/heads/<branch>` 与目录存在（`aacafca`），两个平台都与路径形式无关。
+PR CI 在 rebase 前的 head 上第一次跑时，两个 windows job 都失败在同一条 N2 用例的收尾断言：`git worktree list` 在 Windows 上用正斜杠和自己的大小写打印路径，按路径子串判断不成立（ubuntu 通过）。改为断言 `branch refs/heads/<branch>` 与目录存在后，两个平台都与路径形式无关。
 
 ### 测试结果
 
-`npm run check`（本机 Node v22.23.4，Linux）：
+`npm run check`（本机 Node v22.23.4，Linux，rebase 到 `d4c817a` 后）：
 
 ```
 $ npm run check
 > node --test --test-concurrency=2 "test/*.test.mjs"
-# tests 1618
-# pass 1618
+# tests 1625
+# pass 1625
 # fail 0
-# duration_ms 158764.806379
+# duration_ms 153851.826538
 
 > node scripts/check-pack.mjs
 check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the entry points are shipped
 退出码 0
 ```
 
-新增用例耗时：workspace 文件 44 条合计约 12s，未引入 Windows 超时风险（fixture 300 个小文件 + 注入 `maxBuffer`，不做 42k 文件）。
+数目与预期一致：`d4c817a` 基线 1620（#28 的 +7），本轮 +5 = 1625；rebase 前那次是 1618（基线 1613），两次不同只因基线不同。新增用例耗时：workspace 文件 44 条合计约 12s，未引入 Windows 超时风险（fixture 300 个小文件 + 注入 `maxBuffer`，不做 42k 文件）。
 
-PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22/24)`、`test (windows-latest, 22/24)`，HEAD `aacafca` 全绿。前一次 HEAD `56a1995` 两个 windows job 失败，原因与用例断言有关（见上节），不是实现问题；真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
+PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22/24)`、`test (windows-latest, 22/24)`。rebase 前的 head 4/4 全绿；rebase 后 head 的结果见 PR #29 的 checks。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
 
 ### 兼容影响
 
