@@ -793,6 +793,43 @@ test('a large ignored tree does not overflow the merge guard', async () => {
   }
 })
 
+test('credential templates are committed while the real files stay out', async () => {
+  // `.env.example` and `id_rsa.pub` exist to be committed; refusing them made
+  // the guard look broken. `.env.production` and a private key are still
+  // credentials, so the exception has to stay narrow.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-secret-template', index: 1 })
+    const fixture = {
+      '.env.example': 'SECRET=\n',
+      '.env.sample': 'SECRET=\n',
+      '.env.template': 'SECRET=\n',
+      '.env.production': 'SECRET=1\n',
+      'id_rsa.pub': 'ssh-rsa AAAA\n',
+      'id_rsa': 'PRIVATE\n',
+    }
+    for (const [name, body] of Object.entries(fixture)) {
+      await fsp.writeFile(path.join(work.dir, name), body, 'utf8')
+    }
+
+    const harvested = await manager.harvest({
+      dir: work.dir,
+      branch: work.branch,
+      index: 1,
+      artifacts: ['.env.example', '.env.sample', '.env.template', 'id_rsa.pub'],
+    })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+    assert.doesNotMatch(harvested.detail, /declared path\(s\) not included/)
+    const committed = (await git(work.dir, ['ls-files'])).trim().split('\n').sort()
+    assert.deepEqual(committed, ['.env.example', '.env.sample', '.env.template', 'id_rsa.pub', 'notes.txt'])
+    // The narrowed exception did not open the door for the real files.
+    assert.equal((await git(work.dir, ['ls-files', '--', '.env.production', 'id_rsa'])).trim(), '')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
 test('a git failure with empty stderr still reports its own message', async () => {
   const repo = await makeRepo()
   const manager = createWorkspaceManager({
