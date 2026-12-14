@@ -504,6 +504,15 @@ test('an approved auto candidate plan allows its normalized read and edit tools 
   assert.match(edit.reason, /filesystem\.write/)
 })
 
+test('a contract deny also covers a tool family such as superagent_*', () => {
+  const { call } = contractHarness({ tools: ['*'], allow: ['*'], deny: ['superagent_*'] })
+  const nested = call('superagent_start', { goal: 'nested run' })
+  assert.equal(nested.blocked, true, 'a contracted child cannot start an unconstrained run of its own')
+  assert.equal(nested.rule, 'contract/tool-denied')
+  assert.match(nested.reason, /denied by the execution contract/)
+  assert.equal(call('read_file', { file_path: 'README.md' }).blocked, false, 'unrelated tools stay available')
+})
+
 test('filesystem.read denial blocks read, list, search, and every shell host tool', () => {
   const { call } = contractHarness({ tools: ['*'], allow: ['*'], deny: ['fs.read'] })
   for (const name of ['read', 'read_file', 'list_directory', 'search', 'search_files', 'glob', 'grep']) {

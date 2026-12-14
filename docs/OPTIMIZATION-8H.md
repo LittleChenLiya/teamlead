@@ -176,28 +176,36 @@ check-release: 1 version mismatch(es)
   - token-only 飞书（无 `encryptKey`）拒绝创建绑定，原因写明请求体里的发起人标识无法验证。
   - 派工时给 router 的来源上下文补 `writePolicy`（`write`/`deny`）。
 - `lib/router.js`：`cleanSource` 增加有界字符串 `writePolicy`（非 `write` 一律按 `deny`），`processCommand` 把来源命令的 `writePolicy` 透传给执行层。
-- `lib/index.js`：`executeRoute` 在 `writePolicy === 'deny'` 时给 `orchestrator.start`（direct）和 `createGoal`（planned）传 `permissionScope: { deny: ['write', 'execute'] }`，由引擎写入 run/goal 的执行契约。仅权限透传，未改业务逻辑。
+- `lib/index.js`：`executeRoute` 在 `writePolicy === 'deny'` 时给 `orchestrator.start`（direct）和 `createGoal`（planned）传 `permissionScope: { deny: ['write', 'execute'] }`，由引擎写入 run/goal 的执行契约；本地子代理的契约另外 deny `superagent_*`。仅权限透传与收紧，未改业务逻辑。
+
+### 红队复核第 1 轮后补的修复
+
+- 阻断项：签字模式建的绑定在实例去掉 `encryptKey` 后仍存活，而无签名请求的 `sender.open_id` 由调用方书写，可用 verification token 冒用允许列表里的身份派工。现在 `authorizationFor` 对飞书增加前置判定：实例没有 `encryptKey` → `unauthorized`，理由固定为「来源未启用签名，无法验证发起人」；恢复签名后同一绑定重新可用。
+- 本地执行契约补 deny `superagent_*`（`childContract`），与远端 worker 的 `toolScope` 对齐：受限子代理不能再起一个没有 scope 的 run 绕过只读。`guard` 的契约判定支持 `prefix*` 形式的工具族拒绝。
+- `actors` 显式拒绝 `*`，避免被读成通配。
+- `direct` 路径的 `permissionScope` 补用例（`test/feishu-outbound.test.mjs`：source 命令的 direct 决策 → run 契约仍为 `{ deny: ['write', 'execute'] }`）。
 
 ### 兼容影响
 
 - 旧绑定（没有 actors/chatTypes）升级后不再自动触发，事件落为 `unauthorized`，需要重新绑定并填 actors。
 - IM 来源默认只读：需要写工作区或执行命令时，绑定必须显式 `allowWrite: true`。
-- token-only 飞书模式不能创建绑定；出站回执类集成需配置 `encryptKey`。
+- token-only 飞书模式不能创建绑定，已有绑定在实例降级为 token-only 后也不再授权；出站回执类集成需配置 `encryptKey`。
 - 控制台/看板的绑定表单还没有 actors 输入（见未决问题），此时通过 API 建绑定会得到空允许列表，事件被拒。
+- 来源事件触发的自动化规则也会带上 `writePolicy`，因此升级后这些 run 默认只读；需要写权限时同样通过绑定 `allowWrite: true` 放开。
 
 ### 验证
 
-- 新增测试见 `test/sources.test.mjs`（授权边界、旧数据、陌生人、bind 校验、writePolicy 透传）、`test/orchestrator.test.mjs`（权限契约持久化与 resume）、`test/feishu-outbound.test.mjs`（IM 来源目标任务的 read-only 契约）。
-- 并行分析项对应的测试：授权顺序（陌生人先于任务查询被拒）、默认拒绝（缺 actors/chatTypes 旧数据）、写权限收敛（source run 的 deny 与 resume 后仍在）、token-only（绑定创建被拒）。
-- `npm run check`：1577 个用例全部通过（rebase 后基线 1571 + 本轮新增 6），`check-pack` 通过（127 个文件在包内，93 个可达）。
+- 新增测试见 `test/sources.test.mjs`（授权边界、旧数据、陌生人、bind 校验、writePolicy 透传、签名降级）、`test/orchestrator.test.mjs`（权限契约持久化与 resume）、`test/feishu-outbound.test.mjs`（IM 来源目标任务的 read-only 契约、direct 路径）、`test/guard.test.mjs`（`superagent_*` 工具族拒绝）。
+- 并行分析项对应的测试：授权顺序（陌生人先于任务查询被拒）、默认拒绝（缺 actors/chatTypes 旧数据）、写权限收敛（source run 的 deny 与 resume 后仍在）、token-only（绑定创建被拒、签名降级后既有绑定失效）。
+- `npm run check`：1580 个用例全部通过（rebase 后基线 1571 + 本轮新增 9），`check-pack` 通过（127 个文件在包内，93 个可达）。
 
 ### 红队审查
 
-（占位：待红队只读复核本分支，确认授权顺序、默认拒绝与写权限收敛。）
+第 1 轮复核结论：不可合并（1 个阻断 + 若干建议），已按上节修复。待第 2 次只读复核确认签名降级判定、本地 `superagent_*` 拒绝与 direct 路径覆盖。
 
 ### 未决问题
 
 1. 控制台/看板 `sourceBind` 未提供 actors/chatTypes 输入，UI 建出的绑定为空允许列表，事件全部被拒；需要在前端补输入并走同一套校验。
 2. GitHub 绑定未使用 chatTypes（无对应概念），只按 actor 判定；issue 与 issue_comment 共用 objectId 的粒度问题本轮不改，评论者身份已纳入 actors 判定。
-3. 自动化规则（`executeSourceAutomation`）走的是既有规则动作，不在本轮 IM 直连路径内，写权限仍按规则自身配置。
+3. 来源触发的自动化规则走 `router.submit({ origin: 'source' })`，会继承绑定的 `writePolicy`，升级后默认只读；若确有需要写工作区的来源自动化，只能通过 `allowWrite: true` 的绑定触发，规则自身无法单独放开。
 4. 绑定粒度为 root 消息/issue 对象，同线程任何人仍可让事件进入登记，只是不再越过身份允许列表。

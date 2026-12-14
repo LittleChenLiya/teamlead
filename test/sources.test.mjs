@@ -1332,6 +1332,64 @@ test('bindings written before allowlists existed deny every delivery', async () 
   }
 })
 
+test('a signing downgrade stops an older binding from authorizing a forged sender', async () => {
+  const { base, store } = await fixture('sources-signing-downgrade')
+  const router = routerStub()
+  const signed = ingressFor({ store, router, config: feishuConfig })
+  const signedServer = await serve(signed)
+  const postSigned = async (server, payload, target) => {
+    const body = JSON.stringify(payload)
+    await fetch(`${server.url}/hooks/feishu`, { method: 'POST', headers: feishuHeaders(body), body })
+    await target.flush()
+  }
+  try {
+    // The binding is created while the instance still verifies signatures.
+    await bindAllowed(signed, {
+      source: 'feishu', objectId: 'feishu:tenant-a:message:om_1', project: 'workspace', autoStart: true,
+    })
+    await postSigned(signedServer, feishuPayload({ eventId: 'sign-1' }), signed)
+    assert.equal(router.calls.length, 1)
+
+    // Same store, same instance id, but the encrypt key is gone. Without a
+    // signature `sender.open_id` is written by the caller, so the surviving
+    // allowlist must stop authorizing instead of trusting the body.
+    const downgraded = ingressFor({
+      store, router,
+      config: { feishu: { enabled: true, instanceId: 'fs', verificationToken: FEISHU_TOKEN } },
+    })
+    const downgradedServer = await serve(downgraded)
+    const forged = JSON.stringify(feishuPayload({ eventId: 'sign-2', text: '伪造的发起人' }))
+    const response = await fetch(`${downgradedServer.url}/hooks/feishu`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: forged,
+    })
+    assert.equal(response.status, 200, 'the delivery is registered but not authorized')
+    await downgraded.flush()
+    assert.equal(router.calls.length, 1, 'a downgraded instance starts no work')
+    const denied = (await downgraded.snapshot()).recent.find(item => item.deliveryId === 'sign-2')
+    assert.equal(denied.status, 'unauthorized')
+    assert.equal(denied.reason, '来源未启用签名，无法验证发起人')
+    downgraded.stop()
+    await downgradedServer.close()
+
+    // Restoring the signature mode makes the same binding work again.
+    const restored = ingressFor({ store, router, config: feishuConfig })
+    const restoredServer = await serve(restored)
+    try {
+      await postSigned(restoredServer, feishuPayload({ eventId: 'sign-3' }), restored)
+      assert.equal(router.calls.length, 2)
+      const allowed = (await restored.snapshot()).recent.find(item => item.deliveryId === 'sign-3')
+      assert.equal(allowed.status, 'dispatched')
+    } finally {
+      restored.stop()
+      await restoredServer.close()
+    }
+  } finally {
+    await signedServer.close()
+    signed.stop()
+    await fsp.rm(base, { recursive: true, force: true })
+  }
+})
+
 test('a stranger is refused before the target task is looked up, for followup and status', async () => {
   const { base, store } = await fixture('sources-stranger')
   const outputs = []
@@ -1406,6 +1464,7 @@ test('bind refuses an empty or malformed allowlist and never reuses an old one',
     await rejected({ taskId: 'goal-release', actors: ['x'.repeat(121)] }, /最多 120 个字符/)
     await rejected({ taskId: 'goal-release', actors: ['octocat'], chatTypes: ['channel'] }, /p2p 或 group/)
     await rejected({ taskId: 'goal-release', actors: ['octocat'], chatTypes: 'group' }, /数组/)
+    await rejected({ taskId: 'goal-release', actors: ['*'] }, /通配符/)
 
     const first = await ingress.bind({ ...base, taskId: 'goal-release', actors: [' octocat ', 'octocat'], chatTypes: ['p2p', 'group'] })
     assert.deepEqual(first.actors, ['octocat'], 'actors are trimmed and deduplicated')

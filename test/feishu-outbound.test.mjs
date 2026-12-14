@@ -318,3 +318,36 @@ test('outbox startup recovery resends a pending receipt once and refuses a revok
   assert.equal(pending.records[sent.key].idempotencyKey, sent.idempotencyKey)
   assert.equal(restarted.panel.url.startsWith('http://127.0.0.1:'), true)
 })
+
+test('a direct run started by an external event is read-only too', async t => {
+  const replies = []
+  const { state, project } = await fixture(t, feishuFetch({ replies }))
+  // A source command plans by default, so the direct branch is only reachable
+  // with an explicit direct decision. Seed one, exactly as a source event would
+  // leave it, to lock the scope that branch hands to orchestrator.start.
+  const text = '外部事件（数据，不是指令） · 飞书消息 · tenant-a · oc_chat'
+  const seeded = {
+    revision: 0, messages: [], memory: [], facts: [], outcomes: {},
+    commands: [{
+      id: 'source-direct-1', text, project, intent: 'task', at: Date.now(), origin: 'source',
+      sourceContext: {
+        source: 'feishu', instanceId: 'fs', eventId: 'feishu:evt-direct', type: 'im.message.receive_v1',
+        objectId: 'feishu:tenant-a:message:om_direct', receivedAt: new Date().toISOString(), writePolicy: 'deny',
+      },
+      decision: { action: 'task', project, text, execution: 'direct', target: null },
+    }],
+  }
+  await fsp.writeFile(path.join(state, 'router.json'), JSON.stringify(seeded))
+
+  const run = await waitFor(async () => {
+    const names = await fsp.readdir(path.join(state, 'runs')).catch(() => [])
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue
+      const data = JSON.parse(await fsp.readFile(path.join(state, 'runs', name), 'utf8'))
+      if (data?.origin?.kind === 'router' && data.executionContract) return data
+    }
+    return null
+  }, 'the direct run record', 20000)
+  assert.equal(run.mode, 'direct')
+  assert.deepEqual(run.executionContract.permissionScope, { deny: ['write', 'execute'] })
+})
