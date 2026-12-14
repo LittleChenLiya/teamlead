@@ -471,3 +471,95 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 4. 本轮只放宽判定，宿主真实安装路径（`createInstallHandoff` → 宿主 review）没有变化；预发布宿主上装到的包是否真的跑得起来，仍要宿主侧验证。
 5. `includePrerelease: true` 的依据只有仓库内注释，没有 dsh-app-boot 源码或预发布宿主实测支撑；合入说明里需要补上其中一项，否则「与宿主一致」仍是无外部证据的假设。
 6. 对拍脚本只在 `/tmp`，未入库，本轮的对拍数字属过程记录；若要长期防回归，需要把差分脚本（连同挑选版本与范围的规则）作为可选的开发脚本入库，并说明它需要临时安装 `semver`。
+# 第 5 轮改动记录：`lib/phase-admission.js` 未覆盖路径补齐
+
+- 开始：2026-12-15 04:29:00 CST
+- 结束：2026-12-15 04:52:00 CST；红队返工、rebase 与 CI 处理完：2026-12-15 05:27:00 CST
+- 分支：`sprint/round5-phase-admission`，开工基线 `c42cd0a`；#27 合入后 rebase 到 `7ec5438`（冲突只在本文件尾部的第 4 / 第 5 轮记录，两侧都保留、按编号排序）
+- PR：[#28](https://github.com/LittleChenLiya/teamlead/pull/28)
+
+## 抬头结论
+
+只读扫描给出的 8 条未执行路径逐条写了用例；过程中发现并修掉一个真实实现缺陷（`withState` 里把 `update()` 返回的对象当布尔用，导致任何一次调用——包括 `snapshot()`、无效 `heartbeat()`、重复 `enqueue()`——都会重写状态文件并把 `revision` 加一）。本轮除测试外只有这一处实现改动，其余不动。红队复核确认该修复正确可保留，要求补一条绑定 `before !== JSON.stringify(state)` 兜底的用例（S1），已补；另按红队意见收紧了覆盖率口径与 `revision` 措辞。
+
+## 本轮并行只读分析项
+
+1. 覆盖缺口核对：用 `NODE_V8_COVERAGE` 导出函数块与分支区间，与扫描结论对照。函数口径有两个分母——Node 内置 reporter 排除模块顶层包装，基线 23/36 = 63.89%；V8 直接统计含顶层块，基线 24/37 = 64.86%。两者差的是分母而不是执行率，本轮统一按 Node 内置口径报百分比，函数另给绝对数。
+2. `withState` 的写盘条件与 `revision` 语义：谁在读 `revision`、写盘频率对 `long-goal` 与 `index.js` 的影响。
+3. `replace()` 的 rename 重试与临时文件清理能否在单进程里稳定注入（`t.mock.method(fsp, ...)` 的可行性、`lib/lock.js` 是否共用同一路径）。
+4. 现有 fixture 是否够用、新用例改动宿主调用面的风险。
+
+四项均为只读分析；结论见下面两节。
+
+## 改动清单
+
+### 1. `test/phase-admission.test.mjs`：新增 7 个用例（沿用现有 `fixture`）
+
+1. 同进程重入（覆盖 acquire 的 L119-128）：同一 gate 连续 acquire 两次，`leaseId` 不变、注入 `now` 后 `heartbeatAt` 前进；随后把心跳推过 `staleAfterMs` 且队列里有第二个排队者，确认走 stale 回队（L80）而不是重入；再把 lease 的 `pid` 改成另一个活着的进程、以及非法 `pid=0`，分别断言「不交出 lease / 按已死回队」。
+2. 未入队直接 acquire（L131-136）：返回 `{admitted:false, position:1}`；第二个未入队 token 因与既有排队者一起排序得到 `position:2`（覆盖 L133-135）；非法 token 直接 `TypeError`。
+3. heartbeat 错误 leaseId（L148-156）：返回 `false`，状态文件逐字节（含 `revision`）不变；正确 leaseId 才 `true` 且 `revision + 1`。
+4. `release(..., {retry:true})` 连做 3 次（L163-169）：前两次回队且 `attempt` 为 2、3，第三次到 `maxAttempts` 上限不回队；释放未知 leaseId 返回 `false`。
+5. 损坏队列（L70/L21-34）：`{"version":1,"queue":[{"token":""}],"leases":[]}`、版本不符、`null`、`queue`/`leases` 非数组、以及非 JSON，全部抛 `CORRUPT_QUEUE` 且文件字节不变；另加 rename 的 EBUSY 重试（L42-44）与「rename 持续失败 + 临时文件清理也失败」时原始错误不被吞掉（L47）。
+6. `remove`（L174-181）：已知 token `true`、未知 token `false`，且 remove 不会释放已持有的 lease；顺带断言 `capacity` 读取与 `setCapacity` 的合法/越界两种结果。
+7. 崩溃接管的落盘（红队 S1）：注入死 pid 与过期心跳后只调 `snapshot()`，断言磁盘上 `leases` 已清空、队列 `attempt` 为 2、`revision` 加一。`snapshot` 的 updater 不改状态，回队只发生在 `withState` 的前置接管里，因此这条用例唯一绑定 `before !== JSON.stringify(state)` 兜底；去掉兜底后磁盘仍留着死 lease。
+
+### 2. `lib/phase-admission.js`：修 `withState` 的写盘判定（唯一实现改动）
+
+- 现状：`const changed = await update(state, stamp); if (changed || ...)`，而每个 handler 都返回 `{ result, changed }` 对象，条件恒真。后果是 `snapshot()`、leaseId 不对的 `heartbeat()`、重复 `enqueue()` 都会 `replace()`（写临时文件 + rename + `revision += 1`），实测 `enqueue → snapshot → 无效 heartbeat` 让 `revision` 从 1 变成 3。
+- 修法：改名为 `outcome`，条件用 `outcome?.changed || before !== JSON.stringify(state)`，返回值保持 `outcome?.result ?? outcome`。`before !== ...` 仍然兜住 stale 回队这类「updater 没报 changed 但状态被改」的情况。
+- 影响：只读调用（`snapshot`、错误 leaseId 的 `heartbeat`、重复 `enqueue`）不再写盘、不再自增 `revision`；`changed:true` 的调用照旧写盘，即使写出的 JSON 与之前相同（例如同一毫秒内重入 acquire 把 `heartbeatAt` 写成同一个值，`changed:true` 但 `before === JSON.stringify(state)`，仍会 `revision += 1` 并替换文件）。准确说法是「只有 handler 报告 `changed:true` 或前置接管改了状态时才写盘」，而不是「JSON 不变就不写」。仓库内没有任何代码读 `phase-admission` 的 `revision`（只出现在本文件），`long-goal` 只用 `admitted`/`position`/`leaseId` 与 `heartbeat` 的布尔结果。副作用是锁竞争与磁盘写入变少。风险：如果外部有人把「每次调用 revision 必增」当心跳信号（没有消费方，也从未写进文档），需要改回来。
+
+## 覆盖率
+
+命令：`node --experimental-test-coverage --test test/phase-admission.test.mjs`（本机 Node v22.23.4，Linux）。
+
+| 指标 | 改动前 | 改动后（含 S1） |
+| --- | --- | --- |
+| 行 | 74.75% | 100.00% |
+| 分支 | 58.57% | 87.86% |
+| 函数（Node 内置口径） | 63.89% = 23/36 | 100.00% = 36/36 |
+
+口径说明：Node 内置 reporter 不输出 lcov 的 `LF/LH`、`BRF/BRH` 绝对值，仓库零依赖、本轮没有引入 c8/lcov，所以行与分支只记百分比。函数绝对值按 Node reporter 的分母（36，不含模块顶层包装）给出：基线 23/36 = 63.89%；V8 直接统计（`NODE_V8_COVERAGE`）在基线能看到 37 个函数块、命中 24（64.86%，多出的 1 个是模块顶层包装），修复后同口径 37/37 全部命中——修复后还能多编译出 4 个此前从未执行的嵌套回调，运行时共 41 块、同样全部命中。因此「37/37」指按扫描的静态口径全部命中，和 63.89% 的分母差异只是顶层包装算不算。
+
+分支口径说明：剩余未命中的 V8 分支区间是 `? :`/`??`/`||` 的短路另一侧（如 `metadata.priority` 的默认值、排序比较器返回 0 的第二操作数）与 `QUEUE_BUSY`、`processAlive` 的 EPERM 分支，都需要额外注入才能覆盖，本轮不追求 100%。
+
+## 抽验（把实现行去掉，对应用例必须失败）
+
+1. 注释掉 acquire 重入分支的 `lease.heartbeatAt = isoAt(now())`：只有用例 4 失败（`not ok 4`），其余 9 条通过。
+2. 把 `if (retry && lease.attempt < maxAttempts)` 改成 `if (retry)`（去掉上限判断）：只有用例 7 失败。
+3. 给 `if (error?.code !== 'ENOENT') throw ...` 加 `false &&`（等于损坏队列静默重置）：只有用例 8 失败。
+4. 把 `if (outcome?.changed || before !== JSON.stringify(state))` 去掉后半段兜底：只有用例 9 失败（磁盘上死 lease 没被清掉、`revision` 没变）。
+
+四次都是单点失败，说明用例真的绑定在实现分支上，不是空转。
+
+## 测试结果
+
+- `node --test test/phase-admission.test.mjs`：10/10 通过。
+- 连跑 20 次：20 次全绿，0 失败（`pass=20 fail=0`，S1 补完后复跑）。
+- `npm run check`（rebase 到 `7ec5438` 后按最终树跑）：`# tests 1620 / # pass 1620 / # fail 0`，`check-pack: ok — 127 file(s)`，退出码 0。基线按 rebase 后的事实算：main `7ec5438` 为 1613（`c42cd0a` 的 1610 + #27 的 3 条），本轮 +7 = 1620；红队预期 1617 是按 rebase 前的 1610+6 推的，实际以本条为准。
+- 环境抖动：`npm run check` 共跑 6 次，4 次全绿；其余两次各挂 1 条——一次在 `test/sync.test.mjs`「sync refuses token files already tracked under different casing」上因 `EAGAIN ... rmdir '/tmp/superagent-sync-*/state/.git/objects/*'`（临时目录清理）失败，该文件单独连跑 3 次全绿；另一次失败未留日志，复跑即过。两次都与本轮改动无交集，记录备查。
+- PR CI（`test.yml`，`pull_request` 事件）：rebase 后的 head 上 4 个 job 全绿（`test (ubuntu-latest, 22)`、`test (ubuntu-latest, 24)`、`test (windows-latest, 22)`、`test (windows-latest, 24)`）。
+
+## 红队审查
+
+结论：`withState` 修复正确、可保留；两项阻断（与 main 冲突、CI 从未运行）已在同一分支处理，S1/S2/S3 建议同批做完，S5 即本节。
+
+1. **阻断一（已解除）**：PR 原本 `mergeable: false, dirty`，冲突只因 #27 在同一位置追加第 4 轮记录。已 rebase 到 `7ec5438`，本文件尾部第 4、第 5 轮两侧内容都保留、按编号排序。
+2. **阻断二（已解除）**：原 head 上 Actions runs 为 0，原因是 merge ref 不存在。rebase 后 push 触发 `synchronize`，merge ref 重建，4 个 job 全部跑完且全绿（`test (ubuntu-latest, 22/24)`、`test (windows-latest, 22/24)`），没有用到关闭重开，也没有用 `workflow_dispatch`（`test.yml` 没有该触发器）。rebase 后 PR 的 `mergeable` 已变为 `true`，`mergeable_state` 是 `blocked`（仓库的分支保护/review 门槛，按团队现状走管理员通道）。
+3. **S1（已补）**：新增「崩溃接管的落盘」用例，唯一绑定 `before !== JSON.stringify(state)` 兜底；去掉兜底后该用例失败、其余 9 条仍绿。
+4. **S2（已改）**：函数覆盖率改为「Node 内置口径百分比 + 绝对数 23/36 → 36/36」，并注明 V8 静态块口径 37/37（含模块顶层包装）与「reporter 不输出 lcov 绝对值、本轮未引入 c8」。
+5. **S3（已改）**：措辞改为「handler 报 `changed:true` 或前置接管改了状态才写盘」，并写明同毫秒重入 acquire 会 `changed:true` 但 JSON 相同、仍会自增 `revision`。
+
+## 未决问题
+
+1. `QUEUE_BUSY`（`if (!release)`）没有用例：需要让 `acquireFileLock` 返回 null，单进程里只能靠 mock 造，价值低于维护成本，暂不做。
+2. `processAlive` 的 EPERM 分支（无权向目标进程发信号）未覆盖，需要另一用户持有的 PID，测试环境不可稳定构造。
+3. `lib/lock.js` 自身的分支覆盖仍低（本轮顺带跑到 29% 左右），不在本任务范围。
+4. 真实多进程竞争（两个 teamlead 进程抢同一个 gate）仍未验证，本轮全部是单进程 + 文件状态注入。
+5. `revision` 语义：现在只在「handler 报 `changed:true` 或前置接管改了状态」时自增；`changed:true` 但写出的 JSON 与之前相同（同毫秒重入 acquire）仍会自增。若后续要做跨进程订阅，需要重新定义（现状无消费方）。
+6. 用例 2 的 `position:2` 依赖 V8 稳定排序与相同毫秒 `createdAt` 的插入顺序，已在 20 次连跑中确认稳定，但属于隐式依赖，后续若改排序实现需要同步改断言。
+
+## 回滚点
+
+- 代码回滚：revert 本 PR 的单个提交即可，无数据迁移、无版本号变化、无新增依赖。
+- 行为回滚：把 `withState` 的条件改回 `if (outcome || ...)`（即旧的恒真判定）就回到「每次调用都写盘、`revision` 必增」的旧行为；测试用例 3 的 `revision` 断言需同步删除。
