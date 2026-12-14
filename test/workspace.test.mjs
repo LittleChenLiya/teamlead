@@ -947,6 +947,35 @@ test('credential templates are committed while the real files stay out', async (
   }
 })
 
+test('a per-environment env template is allowed while a local override is not', async () => {
+  // `.env.development.example` is the same kind of template as `.env.example`;
+  // `.env.example.local` is where real values land, so the exception stops
+  // before a suffix that is not one of the template words.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-secret-per-env', index: 1 })
+    await fsp.writeFile(path.join(work.dir, '.env.development.example'), 'SECRET=\n', 'utf8')
+    await fsp.writeFile(path.join(work.dir, '.env.example.local'), 'SECRET=1\n', 'utf8')
+
+    const harvested = await manager.harvest({
+      dir: work.dir,
+      branch: work.branch,
+      index: 1,
+      artifacts: ['.env.development.example', '.env.example.local'],
+    })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+    assert.equal(
+      (await git(work.dir, ['ls-files', '--', '.env.development.example'])).trim(),
+      '.env.development.example',
+    )
+    assert.equal((await git(work.dir, ['ls-files', '--', '.env.example.local'])).trim(), '')
+    assert.match(harvested.detail, /\.env\.example\.local/)
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
 test('a git failure with empty stderr still reports its own message', async () => {
   const repo = await makeRepo()
   const manager = createWorkspaceManager({
@@ -971,6 +1000,31 @@ test('a git failure with empty stderr still reports its own message', async () =
   assert.equal(outcomes[0].status, 'skipped')
   // Not "cannot read ...: ;" — the error itself is what the user needs to see.
   assert.match(outcomes[0].detail, /stdout maxBuffer exceeded/)
+  // And it has to be actionable: a cap failure names the limit and the two ways
+  // out, because "maxBuffer exceeded" alone gives the user nothing to do.
+  assert.match(outcomes[0].detail, /only untracked subdirectories are collapsed/)
+  assert.match(outcomes[0].detail, /\.gitignore rule for node_modules/)
+
+  // The same hint on the status read itself: a flat root with tens of thousands
+  // of files overflows even with `-unormal`, which only collapses directories.
+  const statusFailing = createWorkspaceManager({
+    baseDir: repo,
+    sleep: () => Promise.resolve(),
+    exec: async (command, args, options) => {
+      if (args[0] === 'status' && !args.includes('--ignored=matching')) {
+        const error = new Error('stdout maxBuffer length exceeded')
+        error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+        error.stdout = ''
+        error.stderr = ''
+        throw error
+      }
+      return execFileAsync(command, args, options)
+    },
+  })
+  const unreadable = await statusFailing.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+  assert.equal(unreadable[0].status, 'skipped')
+  assert.match(unreadable[0].detail, /cannot read the main checkout: stdout maxBuffer length exceeded/)
+  assert.match(unreadable[0].detail, /only untracked subdirectories are collapsed/)
 })
 
 test('a credential file is kept out of the harvest commit even without an ignore rule', async () => {
