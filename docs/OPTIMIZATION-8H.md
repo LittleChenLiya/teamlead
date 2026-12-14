@@ -692,7 +692,7 @@ squash 合并进 `main`（PR #29），合并 commit 与合并后 main 上的 CI 
 - 分支：`sprint/round7-targeted-guard`，基线 `main` ddbef75（PR #29 合入后）
 - PR：#30（`sprint/round7-targeted-guard` → `main`，未合并，等复审）
 - 开始：2026-12-15T06:34:07+08:00
-- 结束：2026-12-15T06:58:00+08:00
+- 结束：2026-12-15T07:04:14+08:00（代码、测试与文档；PR CI 全绿见下）
 
 ### 起点问题
 
@@ -762,6 +762,8 @@ check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the
 ```
 
 数目与预期一致：`ddbef75` 基线 1626（#29 的 +6），本轮 +5 = 1631；发布白名单不变，仍是 127 个文件。
+
+PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22/24)`、`test (windows-latest, 22/24)`，在 head `5ebf9e7` 上 4/4 通过。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
 
 ### 兼容影响
 
