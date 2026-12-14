@@ -1,3 +1,7 @@
+# 8 小时优化记录
+
+按轮次记录，每轮独立可回滚。PROGRESS、DONE、GAPS 是过程记录，不是规格。
+
 # 第 1 轮改动记录：发布链路加 tag 前校验
 
 - 开始：2026-12-15 00:08:41 CST
@@ -140,3 +144,60 @@ check-release: 1 version mismatch(es)
 2. 让 tag 路径也跑 `npm test` + `check-pack`，把「tag 不跑测试」这个口子彻底关掉。
 3. 发布收尾自动化：把 `CHANGELOG.md` 与 `plugin-index.json` 的条目从 package 版本生成或追加，减少两处手写漂移。
 4. `check-release` 再扩两项：`plugin-index.json` 的 `engines.dsh` 范围与 `package.json#engines.dsh` 一致、`server.json#name` 与 `package.json#mcpName` 一致。
+
+## 第 2 轮：入站飞书通道的身份边界（P0 安全修复）
+
+- 分支：`sprint/round2-feishu-authz`，基于 `main` 5ce7c4d（rebase 后）
+- 开始：2026-12-15T00:40:33+08:00
+- 结束：2026-12-15T00:58:29+08:00
+
+### 红队已确认的现状
+
+- `authorizationFor(event, binding, data)` 不引用 event：只校验绑定存在/撤销、project 白名单、taskId/autoStart、task/phase、allowFollowup。
+- `bind()` 只落 source/instanceId/objectId/project/taskId/phaseId/allowFollowup/intent/autoStart；`putBinding` 是 merge 语义。
+- 复现：陌生 openId 命中 `autoStart: true` 绑定 → `router.submit({intent:'task'})` → `executeRoute` → `orchestrator.start`，permissionScope 为空。
+- 同源问题：`chat_type` 提取但不判定；绑定粒度是 root 消息，同线程任何人都能触发；GitHub `issue_comment` 与 issue 共用 objectId，`sender.login` 不参与判定；token-only 模式无签名，`sender.open_id` 是请求体可写字段。
+
+### 并行分析项
+
+1. 授权顺序：把身份判定放到任何工作清单查询之前，避免用「任务不存在」泄露对象存在性。
+2. 绑定数据模型：新增 `actors`、`chatTypes`、`allowWrite` 三个字段，默认空/关，写入时总是显式落盘，不依赖 merge 继承。
+3. 写权限：IM 来源的 run 默认只读，`allowWrite: true` 才放开；权限要落进 run/goal 的执行契约，resume 后仍然生效。
+4. token-only 模式：允许列表不可信，直接拒绝创建绑定并给明确原因。
+5. 测试归类：区分「需要授权才能派工」的正向用例与「必须被拒绝」的负向用例。
+
+### 改动
+
+- `lib/sources/ingress.js`
+  - 新增 `actors`（string[]，默认 `[]`）、`chatTypes`（string[]，默认 `[]`，仅飞书，取值 `p2p`/`group`）、`allowWrite`（boolean，默认 `false`）三个绑定字段，无 `*` 通配。
+  - `authorizationFor` 判定顺序：绑定存在 → 已撤销 → project 白名单 → actors（缺失/空 → 拒绝）→ chatTypes（缺失/空 → 拒绝，仅飞书）→ taskId/autoStart → task/phase → allowFollowup。拒绝原因稳定可测：`绑定未配置允许的发起人`、`发起人不在允许列表`、`绑定未配置允许的会话类型`、`会话类型不在允许范围`。
+  - 身份取值：飞书 `sender.open_id`，GitHub `sender.login`；缺失即拒绝。
+  - `bind()`：`autoStart: true` 且 `actors` 为空直接报错；actors 做 trim、单条 ≤120 字符、≤50 项、去重，非法值整条拒绝；chatTypes 只接受 `p2p`/`group`；重新绑定省略字段写入空列表，不继承旧值。
+  - token-only 飞书（无 `encryptKey`）拒绝创建绑定，原因写明请求体里的发起人标识无法验证。
+  - 派工时给 router 的来源上下文补 `writePolicy`（`write`/`deny`）。
+- `lib/router.js`：`cleanSource` 增加有界字符串 `writePolicy`（非 `write` 一律按 `deny`），`processCommand` 把来源命令的 `writePolicy` 透传给执行层。
+- `lib/index.js`：`executeRoute` 在 `writePolicy === 'deny'` 时给 `orchestrator.start`（direct）和 `createGoal`（planned）传 `permissionScope: { deny: ['write', 'execute'] }`，由引擎写入 run/goal 的执行契约。仅权限透传，未改业务逻辑。
+
+### 兼容影响
+
+- 旧绑定（没有 actors/chatTypes）升级后不再自动触发，事件落为 `unauthorized`，需要重新绑定并填 actors。
+- IM 来源默认只读：需要写工作区或执行命令时，绑定必须显式 `allowWrite: true`。
+- token-only 飞书模式不能创建绑定；出站回执类集成需配置 `encryptKey`。
+- 控制台/看板的绑定表单还没有 actors 输入（见未决问题），此时通过 API 建绑定会得到空允许列表，事件被拒。
+
+### 验证
+
+- 新增测试见 `test/sources.test.mjs`（授权边界、旧数据、陌生人、bind 校验、writePolicy 透传）、`test/orchestrator.test.mjs`（权限契约持久化与 resume）、`test/feishu-outbound.test.mjs`（IM 来源目标任务的 read-only 契约）。
+- 并行分析项对应的测试：授权顺序（陌生人先于任务查询被拒）、默认拒绝（缺 actors/chatTypes 旧数据）、写权限收敛（source run 的 deny 与 resume 后仍在）、token-only（绑定创建被拒）。
+- `npm run check`：1577 个用例全部通过（rebase 后基线 1571 + 本轮新增 6），`check-pack` 通过（127 个文件在包内，93 个可达）。
+
+### 红队审查
+
+（占位：待红队只读复核本分支，确认授权顺序、默认拒绝与写权限收敛。）
+
+### 未决问题
+
+1. 控制台/看板 `sourceBind` 未提供 actors/chatTypes 输入，UI 建出的绑定为空允许列表，事件全部被拒；需要在前端补输入并走同一套校验。
+2. GitHub 绑定未使用 chatTypes（无对应概念），只按 actor 判定；issue 与 issue_comment 共用 objectId 的粒度问题本轮不改，评论者身份已纳入 actors 判定。
+3. 自动化规则（`executeSourceAutomation`）走的是既有规则动作，不在本轮 IM 直连路径内，写权限仍按规则自身配置。
+4. 绑定粒度为 root 消息/issue 对象，同线程任何人仍可让事件进入登记，只是不再越过身份允许列表。

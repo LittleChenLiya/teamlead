@@ -54,6 +54,17 @@ function ingressFor({ store, router = routerStub(), config, faults, retry, now, 
   return createSourceIngress({ store, router, config, catalog: catalogFn, faults, retry, now, log })
 }
 
+/**
+ * A binding that is meant to dispatch must name the sender it authorizes; the
+ * allowlist has no wildcard, so the identity is part of every positive case.
+ */
+function bindAllowed(ingress, input) {
+  return ingress.bind({
+    ...(input.source === 'feishu' ? { actors: ['ou_1'], chatTypes: ['group'] } : { actors: ['octocat'] }),
+    ...input,
+  })
+}
+
 async function waitFor(fn, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
@@ -124,6 +135,7 @@ function feishuHeaders(body, { key = FEISHU_KEY, timestamp = Math.floor(Date.now
 
 function feishuPayload({
   tenant = 'tenant-a', messageId = 'om_1', text = '把这个也带上', eventId = 'evt-1', rootId, token = FEISHU_TOKEN,
+  chatType = 'group', openId = 'ou_1',
 } = {}) {
   return {
     schema: '2.0',
@@ -132,10 +144,10 @@ function feishuPayload({
       ...(token === null ? {} : { token }),
     },
     event: {
-      sender: { sender_id: { open_id: 'ou_1' } },
+      sender: { sender_id: { open_id: openId } },
       message: {
         message_id: messageId, ...(rootId ? { root_id: rootId, parent_id: rootId } : {}),
-        chat_id: 'oc_1', message_type: 'text', create_time: '1795230000000',
+        chat_id: 'oc_1', chat_type: chatType, message_type: 'text', create_time: '1795230000000',
         content: JSON.stringify({ text }),
       },
     },
@@ -158,7 +170,7 @@ test('a signed GitHub delivery reaches only its bound task and phase, and a repl
   const { base, store } = await fixture('sources-github')
   const router = routerStub()
   const ingress = ingressFor({ store, router, config: githubConfig })
-  const binding = await ingress.bind({ source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
+  const binding = await bindAllowed(ingress, { source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
     taskId: 'goal-release', phaseId: 'p1' })
   assert.ok(binding.id)
   const server = await serve(ingress)
@@ -211,7 +223,7 @@ test('project A source events never execute automation scoped to project B or an
     automationStore: { list: async () => rules, listExecutions: async () => [],
       recordExecution: async ruleId => ({ id: `exec-${ruleId}` }) },
     executeAutomation: async input => { executed.push(input) } })
-  await ingress.bind({ source: 'github', objectId: 'github:101:issue:7', project: 'workspace-a',
+  await bindAllowed(ingress, { source: 'github', objectId: 'github:101:issue:7', project: 'workspace-a',
     taskId: 'task-a', phaseId: 'p1' })
   const server = await serve(ingress)
   try {
@@ -251,7 +263,7 @@ test('unsigned, revoked and unbound deliveries never reach the router', async ()
     assert.equal(router.calls.length, 0, 'an unbound object only stays registered')
     assert.equal((await ingress.snapshot()).counts.unbound, 1)
 
-    const binding = await ingress.bind({ source: 'github', objectId: 'github:101:issue:8', project: 'workspace',
+    const binding = await bindAllowed(ingress, { source: 'github', objectId: 'github:101:issue:8', project: 'workspace',
       taskId: 'goal-release' })
     await ingress.unbind(binding.id)
     const revokedBody = JSON.stringify(issuePayload({ number: 8, title: '撤销后的事件' }))
@@ -261,7 +273,7 @@ test('unsigned, revoked and unbound deliveries never reach the router', async ()
     await ingress.flush()
     assert.equal(router.calls.length, 0, 'a revoked binding must not dispatch')
 
-    const closedPhase = await ingress.bind({ source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
+    const closedPhase = await bindAllowed(ingress, { source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
       taskId: 'goal-release', phaseId: 'p2' }).then(() => null, error => error)
     assert.match(String(closedPhase), /目标阶段不存在或已结束/)
   } finally {
@@ -279,7 +291,7 @@ test('a crash after registration is recovered once with the original stable requ
   } })
   const server = await serve(ingress)
   try {
-    await ingress.bind({ source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release' })
+    await bindAllowed(ingress, { source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release' })
     const body = JSON.stringify(issuePayload())
     const response = await fetch(`${server.url}/hooks/github`, {
       method: 'POST', headers: githubHeaders('crash-1', body), body,
@@ -309,7 +321,7 @@ test('a crash after the router accepted the event retries the same id and the ro
   } })
   const server = await serve(ingress)
   try {
-    await ingress.bind({ source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release' })
+    await bindAllowed(ingress, { source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release' })
     const body = JSON.stringify(issuePayload())
     await fetch(`${server.url}/hooks/github`, { method: 'POST', headers: githubHeaders('crash-2', body), body })
     await ingress.flush()
@@ -334,8 +346,8 @@ test('two repositories and two tenants with the same number never share a bindin
   const ingress = ingressFor({ store, router, config: { ...githubConfig, ...feishuConfig } })
   const server = await serve(ingress)
   try {
-    await ingress.bind({ source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release' })
-    await ingress.bind({ source: 'feishu', objectId: 'feishu:tenant-a:message:om_1', project: 'workspace',
+    await bindAllowed(ingress, { source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release' })
+    await bindAllowed(ingress, { source: 'feishu', objectId: 'feishu:tenant-a:message:om_1', project: 'workspace',
       taskId: 'goal-release' })
 
     const sameNumber = JSON.stringify(issuePayload({ repoId: 202, number: 7, title: '另一仓库的 7 号' }))
@@ -371,7 +383,7 @@ test('Feishu verifies the signature, answers the handshake, decrypts events and 
   const ingress = ingressFor({ store, router, config: feishuConfig })
   const server = await serve(ingress)
   try {
-    await ingress.bind({ source: 'feishu', objectId: 'feishu:tenant-a:message:om_1', project: 'workspace',
+    await bindAllowed(ingress, { source: 'feishu', objectId: 'feishu:tenant-a:message:om_1', project: 'workspace',
       taskId: 'goal-release', phaseId: 'p1' })
 
     const challengeBody = JSON.stringify({ type: 'url_verification', challenge: 'ch-1', token: FEISHU_TOKEN })
@@ -412,7 +424,7 @@ test('the same delivery id from another source instance is a different event', a
   const { base, store } = await fixture('sources-instances')
   const router = routerStub()
   const first = ingressFor({ store, router, config: githubConfig })
-  await first.bind({ source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release' })
+  await bindAllowed(first, { source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release' })
   const firstServer = await serve(first)
   const body = JSON.stringify(issuePayload())
   await fetch(`${firstServer.url}/hooks/github`, { method: 'POST', headers: githubHeaders('shared-1', body), body })
@@ -450,7 +462,7 @@ test('Feishu replies resolve to the bound root message and each reply is queued 
     assert.equal(rootRecord.objectId, 'feishu:tenant-a:message:om_root')
     assert.equal(rootRecord.status, 'unbound')
 
-    const binding = await ingress.bind({
+    const binding = await bindAllowed(ingress, {
       source: 'feishu', objectId: rootRecord.objectId, project: 'workspace',
       taskId: 'goal-release', phaseId: 'p1',
     })
@@ -534,18 +546,23 @@ test('token-only Feishu mode accepts v2 header tokens and rejects misplaced cred
   })
   const server = await serve(ingress)
   try {
-    await ingress.bind({
+    // Without an encrypt key the sender id is a writable body field, so an
+    // allowlist built from it would not be trustworthy: binding is refused.
+    const refused = await bindAllowed(ingress, {
       source: 'feishu', objectId: 'feishu:tenant-a:message:om_1', project: 'workspace',
       taskId: 'goal-release', phaseId: 'p1',
-    })
+    }).then(() => null, error => error)
+    assert.match(String(refused), /encryptKey/)
+    assert.equal((await store.listBindings()).length, 0)
     const unsigned = { 'content-type': 'application/json' }
     const valid = JSON.stringify(feishuPayload({ eventId: 'token-v2-1' }))
     let response = await fetch(`${server.url}/hooks/feishu`, { method: 'POST', headers: unsigned, body: valid })
     assert.equal(response.status, 200)
     assert.equal((await response.json()).duplicate, false)
     await ingress.flush()
-    assert.equal(router.calls.length, 1)
-    assert.equal(router.calls[0].phaseId, 'p1')
+    // A valid token still only registers the delivery; it authorizes no work.
+    assert.equal(router.calls.length, 0)
+    assert.equal((await ingress.snapshot()).recent[0].status, 'unbound')
     const countsAfterValid = (await ingress.snapshot()).counts
 
     const wrong = JSON.stringify(feishuPayload({ eventId: 'token-v2-2', token: 'wrong-token' }))
@@ -564,7 +581,7 @@ test('token-only Feishu mode accepts v2 header tokens and rejects misplaced cred
     assert.equal(response.status, 401, 'v2 事件只认 header.token')
 
     await ingress.flush()
-    assert.equal(router.calls.length, 1)
+    assert.equal(router.calls.length, 0)
     assert.deepEqual((await ingress.snapshot()).counts, countsAfterValid, '凭据不合法的事件不得登记')
 
     const challengeBody = JSON.stringify({ type: 'url_verification', challenge: 'ch-token', token: FEISHU_TOKEN })
@@ -626,7 +643,7 @@ test('a temporary Router rejection keeps the delivery and resumes with the same 
     const ingress = ingressFor({ store, router, config: githubConfig, retry: { baseMs: 10, maxAttempts: 4 } })
     const server = await serve(ingress)
     try {
-      await ingress.bind({
+      await bindAllowed(ingress, {
         source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
         taskId: 'goal-release', phaseId: 'p1',
       })
@@ -668,7 +685,7 @@ test('a temporary Router rejection keeps the delivery and resumes with the same 
     const server = await serve(first)
     let requestId
     try {
-      await first.bind({
+      await bindAllowed(first, {
         source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
         taskId: 'goal-release', phaseId: 'p1',
       })
@@ -725,7 +742,7 @@ test('temporary failures re-check authorization and stop at a bounded retry budg
     })
     const server = await serve(ingress)
     try {
-      const binding = await ingress.bind({
+      const binding = await bindAllowed(ingress, {
         source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
         taskId: 'goal-release', phaseId: 'p1',
       })
@@ -763,7 +780,7 @@ test('temporary failures re-check authorization and stop at a bounded retry budg
       retry: { baseMs: 5, maxAttempts: 2 }, now: () => clock })
     const server = await serve(ingress)
     try {
-      await ingress.bind({
+      await bindAllowed(ingress, {
         source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
         taskId: 'goal-release', phaseId: 'p1',
       })
@@ -795,7 +812,7 @@ test('an unreadable source state is reported and the original file is preserved'
   const ingress = ingressFor({ store, router, config: githubConfig })
   const server = await serve(ingress)
   try {
-    const binding = await ingress.bind({
+    const binding = await bindAllowed(ingress, {
       source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release',
     })
     const valid = await fsp.readFile(store.file, 'utf8')
@@ -863,14 +880,14 @@ test('binding without a task needs an explicit autoStart rule', async () => {
   const ingress = ingressFor({ store, router, config: githubConfig })
   const server = await serve(ingress)
   try {
-    await ingress.bind({ source: 'github', objectId: 'github:101:issue:7', project: 'workspace' })
+    await bindAllowed(ingress, { source: 'github', objectId: 'github:101:issue:7', project: 'workspace' })
     const body = JSON.stringify(issuePayload({ number: 7 }))
     await fetch(`${server.url}/hooks/github`, { method: 'POST', headers: githubHeaders('auto-1', body), body })
     await ingress.flush()
     assert.equal(router.calls.length, 0)
     assert.equal((await ingress.snapshot()).counts.held, 1)
 
-    await ingress.bind({ source: 'github', objectId: 'github:101:issue:7', project: 'workspace', autoStart: true })
+    await bindAllowed(ingress, { source: 'github', objectId: 'github:101:issue:7', project: 'workspace', autoStart: true })
     const body2 = JSON.stringify(issuePayload({ number: 7, title: '自动开工的事件' }))
     await fetch(`${server.url}/hooks/github`, { method: 'POST', headers: githubHeaders('auto-2', body2), body: body2 })
     await ingress.flush()
@@ -908,7 +925,7 @@ test('a temporary catalog read stays retryable and re-checks the binding and pha
     }
     const server = await serve(ingress)
     try {
-      await ingress.bind({
+      await bindAllowed(ingress, {
         source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
         taskId: 'goal-release', phaseId: 'p1',
       })
@@ -954,7 +971,7 @@ test('a temporary catalog read stays retryable and re-checks the binding and pha
       retry: { baseMs: 30_000, maxAttempts: 3 },
       now: () => clock,
     })
-    await ingress.bind({
+    await bindAllowed(ingress, {
       source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
       taskId: 'goal-release', phaseId: 'p1',
     })
@@ -1005,7 +1022,7 @@ test('a temporary catalog read stays retryable and re-checks the binding and pha
       retry: { baseMs: 30_000, maxAttempts: 3 },
       now: () => clock,
     })
-    const binding = await ingress.bind({
+    const binding = await bindAllowed(ingress, {
       source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
       taskId: 'goal-release', phaseId: 'p1',
     })
@@ -1052,7 +1069,7 @@ test('a temporary catalog read stays retryable and re-checks the binding and pha
     })
     const server = await serve(ingress)
     try {
-      const binding = await ingress.bind({
+      const binding = await bindAllowed(ingress, {
         source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
         taskId: 'goal-release', phaseId: 'p1',
       })
@@ -1068,7 +1085,7 @@ test('a temporary catalog read stays retryable and re-checks the binding and pha
       assert.equal(snapshot.instances.github.enabled, true)
       assert.match(snapshot.deliveries[binding.id][0].reason, /阶段已结束/)
       closed = false
-      await ingress.bind({
+      await bindAllowed(ingress, {
         source: 'github', objectId: 'github:101:issue:7', project: 'workspace', taskId: 'goal-release',
       })
       assert.equal((await ingress.snapshot()).deliveries[binding.id], undefined, '旧阶段的拒绝不属于新绑定')
@@ -1104,7 +1121,7 @@ test('duplicate deliveries reuse the backoff window and the terminal state', asy
     })
     const server = await serve(ingress)
     try {
-      await ingress.bind({
+      await bindAllowed(ingress, {
         source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
         taskId: 'goal-release', phaseId: 'p1',
       })
@@ -1168,7 +1185,7 @@ test('duplicate deliveries reuse the backoff window and the terminal state', asy
     })
     const server = await serve(ingress)
     try {
-      await ingress.bind({
+      await bindAllowed(ingress, {
         source: 'feishu', objectId: 'feishu:tenant-a:message:om_1', project: 'workspace',
         taskId: 'goal-release', phaseId: 'p1',
       })
@@ -1222,5 +1239,230 @@ test('duplicate deliveries reuse the backoff window and the terminal state', asy
       ingress.stop()
       await fsp.rm(base, { recursive: true, force: true })
     }
+  }
+})
+
+test('a bound object authorizes only the listed senders and chat types', async () => {
+  const { base, store } = await fixture('sources-allowlist')
+  const router = routerStub()
+  const ingress = ingressFor({ store, router, config: feishuConfig })
+  const server = await serve(ingress)
+  const post = async payload => {
+    const body = encryptFeishu(payload)
+    await fetch(`${server.url}/hooks/feishu`, {
+      method: 'POST', headers: feishuHeaders(body), body,
+    })
+    await ingress.flush()
+  }
+  const record = async deliveryId => (await ingress.snapshot()).recent
+    .find(item => item.deliveryId === deliveryId)
+  try {
+    await bindAllowed(ingress, {
+      source: 'feishu', objectId: 'feishu:tenant-a:message:om_1', project: 'workspace', autoStart: true,
+    })
+
+    await post(feishuPayload({ eventId: 'allow-1', text: '允许的发起人' }))
+    assert.equal(router.calls.length, 1, 'listed actor in a listed chat type dispatches exactly once')
+    assert.equal(router.calls[0].intent, 'task')
+    assert.equal(router.calls[0].source.actor, 'ou_1')
+
+    await post(feishuPayload({ eventId: 'allow-1', text: '允许的发起人' }))
+    assert.equal(router.calls.length, 1, 'a redelivery is still one request')
+
+    await post(feishuPayload({ eventId: 'allow-2', text: '陌生发起人', openId: 'ou_stranger' }))
+    assert.equal(router.calls.length, 1, 'an actor outside the list is refused')
+    assert.equal((await record('allow-2')).status, 'unauthorized')
+    assert.equal((await record('allow-2')).reason, '发起人不在允许列表')
+
+    await post(feishuPayload({ eventId: 'allow-3', text: '私聊里的话', chatType: 'p2p' }))
+    assert.equal(router.calls.length, 1, 'a chat type outside the list is refused')
+    assert.equal((await record('allow-3')).status, 'unauthorized')
+    assert.equal((await record('allow-3')).reason, '会话类型不在允许范围')
+
+    const noChatType = feishuPayload({ eventId: 'allow-4' })
+    delete noChatType.event.message.chat_type
+    await post(noChatType)
+    assert.equal((await record('allow-4')).status, 'unauthorized', 'a missing chat type is not a match')
+  } finally {
+    await server.close()
+    ingress.stop()
+    await fsp.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('bindings written before allowlists existed deny every delivery', async () => {
+  const { base, store } = await fixture('sources-legacy-binding')
+  const router = routerStub()
+  const ingress = ingressFor({ store, router, config: { ...githubConfig, ...feishuConfig } })
+  const server = await serve(ingress)
+  try {
+    // The upgrade path: a persisted binding with no allowlist fields at all.
+    await store.putBinding({
+      source: 'github', instanceId: 'gh', objectId: 'github:101:issue:7',
+      project: 'workspace', taskId: 'goal-release', phaseId: 'p1', autoStart: false,
+    })
+    const body = JSON.stringify(issuePayload())
+    await fetch(`${server.url}/hooks/github`, {
+      method: 'POST', headers: githubHeaders('legacy-gh', body), body,
+    })
+    await ingress.flush()
+    const denied = (await ingress.snapshot()).recent.find(item => item.deliveryId === 'legacy-gh')
+    assert.equal(denied.status, 'unauthorized')
+    assert.equal(denied.reason, '绑定未配置允许的发起人')
+    assert.equal(router.calls.length, 0)
+
+    // An actor list without chat types is still incomplete for Feishu.
+    await store.putBinding({
+      source: 'feishu', instanceId: 'fs', objectId: 'feishu:tenant-a:message:om_1',
+      project: 'workspace', taskId: 'goal-release', actors: ['ou_1'], autoStart: false,
+    })
+    const sealed = encryptFeishu(feishuPayload({ eventId: 'legacy-fs' }))
+    await fetch(`${server.url}/hooks/feishu`, {
+      method: 'POST', headers: feishuHeaders(sealed), body: sealed,
+    })
+    await ingress.flush()
+    const noChatTypes = (await ingress.snapshot()).recent.find(item => item.deliveryId === 'legacy-fs')
+    assert.equal(noChatTypes.status, 'unauthorized')
+    assert.equal(noChatTypes.reason, '绑定未配置允许的会话类型')
+    assert.equal(router.calls.length, 0)
+  } finally {
+    await server.close()
+    ingress.stop()
+    await fsp.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('a stranger is refused before the target task is looked up, for followup and status', async () => {
+  const { base, store } = await fixture('sources-stranger')
+  const outputs = []
+  const router = {
+    async submit(input) { outputs.push(input); return { accepted: true, id: input.id } },
+  }
+  const ingress = ingressFor({ store, router, config: githubConfig })
+  const server = await serve(ingress)
+  const post = async (deliveryId, payload) => {
+    const body = JSON.stringify(payload)
+    await fetch(`${server.url}/hooks/github`, {
+      method: 'POST', headers: githubHeaders(deliveryId, body), body,
+    })
+    await ingress.flush()
+    return (await ingress.snapshot()).recent.find(item => item.deliveryId === deliveryId)
+  }
+  try {
+    await bindAllowed(ingress, {
+      source: 'github', objectId: 'github:101:issue:7', project: 'workspace',
+      taskId: 'goal-release', phaseId: 'p1', intent: 'followup',
+    })
+    await bindAllowed(ingress, {
+      source: 'github', objectId: 'github:101:issue:8', project: 'workspace',
+      taskId: 'goal-release', intent: 'status',
+    })
+    // A task that does not exist: the refusal must not reveal that.
+    await store.putBinding({
+      source: 'github', instanceId: 'gh', objectId: 'github:101:issue:9', project: 'workspace',
+      taskId: 'goal-missing', actors: ['octocat'], autoStart: false,
+    })
+    const stranger = login => ({ ...issuePayload(), sender: { login } })
+    const numbered = (login, number) => ({ ...issuePayload(), sender: { login }, issue: { ...issuePayload().issue, number } })
+
+    const followup = await post('stranger-followup', stranger('mallory'))
+    const status = await post('stranger-status', numbered('mallory', 8))
+    const missing = await post('stranger-missing', numbered('mallory', 9))
+    for (const record of [followup, status, missing]) {
+      assert.equal(record.status, 'unauthorized')
+      assert.equal(record.reason, '发起人不在允许列表')
+    }
+    assert.equal(outputs.length, 0, 'no request reaches the router for a stranger')
+
+    const allowed = await post('allowed-followup', stranger('octocat'))
+    assert.equal(allowed.status, 'dispatched')
+    assert.equal(outputs.length, 1)
+    assert.equal(outputs[0].intent, 'followup')
+  } finally {
+    await server.close()
+    ingress.stop()
+    await fsp.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('bind refuses an empty or malformed allowlist and never reuses an old one', async () => {
+  const fixtureRoot = await fixture('sources-bind-validation')
+  const ingress = ingressFor({
+    store: fixtureRoot.store, router: routerStub(), config: { ...githubConfig, ...feishuConfig },
+  })
+  try {
+    const base = { source: 'github', objectId: 'github:101:issue:7', project: 'workspace' }
+    const rejected = async (input, pattern) => {
+      const error = await ingress.bind({ ...base, ...input }).then(() => null, value => value)
+      assert.ok(error, `expected bind to reject ${JSON.stringify(input)}`)
+      assert.match(String(error), pattern)
+    }
+
+    await rejected({ autoStart: true }, /发起人/)
+    await rejected({ taskId: 'goal-release', actors: 'octocat' }, /数组/)
+    await rejected({ taskId: 'goal-release', actors: ['octocat', '  '] }, /空值/)
+    await rejected({ taskId: 'goal-release', actors: ['octocat', 42] }, /字符串/)
+    await rejected({ taskId: 'goal-release', actors: Array.from({ length: 51 }, (_, index) => `user-${index}`) }, /最多 50 项/)
+    await rejected({ taskId: 'goal-release', actors: ['x'.repeat(121)] }, /最多 120 个字符/)
+    await rejected({ taskId: 'goal-release', actors: ['octocat'], chatTypes: ['channel'] }, /p2p 或 group/)
+    await rejected({ taskId: 'goal-release', actors: ['octocat'], chatTypes: 'group' }, /数组/)
+
+    const first = await ingress.bind({ ...base, taskId: 'goal-release', actors: [' octocat ', 'octocat'], chatTypes: ['p2p', 'group'] })
+    assert.deepEqual(first.actors, ['octocat'], 'actors are trimmed and deduplicated')
+    assert.deepEqual(first.chatTypes, ['p2p', 'group'])
+    assert.equal(first.allowWrite, false, 'write access is opt-in')
+
+    const rebound = await ingress.bind({ ...base, taskId: 'goal-release' })
+    assert.deepEqual(rebound.actors, [], 'omitting actors clears the list instead of inheriting it')
+    assert.deepEqual(rebound.chatTypes, [])
+    assert.equal(rebound.allowWrite, false)
+
+    const stale = await ingress.bind({ ...base, taskId: 'goal-release', actors: ['someone-else'] })
+    assert.deepEqual(stale.actors, ['someone-else'])
+  } finally {
+    await fsp.rm(fixtureRoot.base, { recursive: true, force: true })
+  }
+})
+
+test('a source event hands the router a bounded write policy from its binding', async () => {
+  const { base, store } = await fixture('sources-write-policy')
+  const executions = []
+  const router = createRouter({
+    root: path.join(base, 'router'),
+    catalog,
+    classify: async () => ({ action: 'reply', text: 'stub' }),
+    execute: async decision => { executions.push(decision); return { text: '已接下', taskId: 'run-1' } },
+  })
+  const ingress = ingressFor({ store, router, config: githubConfig })
+  const server = await serve(ingress)
+  const post = async deliveryId => {
+    const body = JSON.stringify(issuePayload())
+    await fetch(`${server.url}/hooks/github`, {
+      method: 'POST', headers: githubHeaders(deliveryId, body), body,
+    })
+    await waitFor(() => executions.length > 0)
+    await ingress.flush()
+  }
+  try {
+    router.start()
+    await bindAllowed(ingress, {
+      source: 'github', objectId: 'github:101:issue:7', project: 'workspace', autoStart: true,
+    })
+    await post('write-deny')
+    assert.equal(executions.length, 1)
+    assert.equal(executions[0].origin, 'source')
+    assert.equal(executions[0].writePolicy, 'deny', 'an external event is read-only by default')
+
+    await bindAllowed(ingress, {
+      source: 'github', objectId: 'github:101:issue:7', project: 'workspace', autoStart: true, allowWrite: true,
+    })
+    await post('write-allow')
+    await waitFor(() => executions.length === 2)
+    assert.equal(executions[1].writePolicy, 'write')
+  } finally {
+    await router.stop()
+    await server.close()
+    ingress.stop()
+    await fsp.rm(base, { recursive: true, force: true })
   }
 })
