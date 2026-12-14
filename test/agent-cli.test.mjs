@@ -15,6 +15,7 @@ import {
   parseClaudeJson,
   parseEnvAssignments,
   parseOpencodeJson,
+  parsePlainText,
   presetBackend,
   resolveAgentPreset,
   usageOf,
@@ -217,7 +218,29 @@ test('a preset that names a CLI backend is honoured instead of ignored', async (
   // An unknown name cannot be expressed and is not guessed into a command.
   assert.equal(presetBackend('planner'), null)
   assert.equal(presetBackend(''), null)
-  assert.equal(presetBackend('codex').name, 'codex')
+  assert.equal(presetBackend('echo', process.env, { echo }).name, 'echo')
+})
+
+test('a preset naming a CLI that is not installed falls back instead of failing the child', async () => {
+  // `preset: 'codex'` on a machine without codex must not spawn a missing
+  // command: the child keeps the backend that works, and the degradation is
+  // visible in the log.
+  const missing = {
+    name: 'codex',
+    command: 'teamlead-missing-backend-command',
+    args: [],
+    stdin: true,
+    shellOnWindows: false,
+    parse: parsePlainText,
+  }
+  assert.equal(presetBackend('codex', process.env, { codex: missing }), null)
+
+  const logs = []
+  const agent = fakeCli({ presets: { codex: missing }, log: message => logs.push(message) })
+  const result = await (await agent.spawnChild({ label: 'w1', prompt: 'x', preset: 'codex' })).result
+  assert.equal(result.stopReason, 'completed')
+  assert.match(logs.join('\n'), /preset "codex" names a CLI backend whose command is not installed/)
+  assert.match(logs.join('\n'), /only its working directory bounds/)
 })
 
 

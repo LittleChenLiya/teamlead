@@ -255,6 +255,8 @@ Restart DSH afterwards. The plugin runs on the session's model route, so no extr
 
 **Is it a sandbox?** No. Agents write directly to your working tree. Independent lines are expected to own different files, but review before merging and use a branch or worktree for anything risky.
 
+**What happens when two lines write the same file?** `workspaceIsolation` gives each worker its own git worktree and branch, and the branches are merged back one at a time. A conflict is aborted and both sides kept. A local file already sitting at a path the branch changes holds that branch back instead of being overwritten — including an ignored file, which plain `git status` hides and `git merge` would silently replace. A declared artifact under an ignored path (`dist/`) is force-added so it reaches the branch, which means it becomes a tracked file. A checkout is only deleted when harvesting found nothing, the branch is not ahead of HEAD, and nothing uncommitted or ignored is left in it; otherwise the worktree is kept, the run drops to `partial`, and status names the files and how to finish (copy them out, or `git add -f` and commit there first). Scope: isolation covers workers only — the planner, aggregator, verifier and reviewer do not run inside a worktree.
+
 ## Boundaries
 
 - A job one model call can answer is a net loss here.

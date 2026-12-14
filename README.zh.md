@@ -348,11 +348,15 @@ was lost. Resolve with: git -C "/home/me/projects/api" merge superagent/20261115
 - 该合并时主 checkout 还有未提交的改动——所有分支都不合并，因为往脏树上合并会把你的改动和 worker 的混在一起，中止时还会恢复成错误的状态；
 - 合并之前 run 被取消或撞上了 deadline——分支保留，resume 会复用同一批 worktree。
 
-**声明的产物与释放门禁。** `git status` 看不见被忽略的路径。如果一个子任务声明了 `dist/out.txt`，而仓库 `.gitignore` 里有 `dist/`，worker 写完这个文件后 checkout 看起来是干净的——旧版本据此判断「没有改动」，删掉 worktree，主 checkout 里什么也没有，run 仍报 `completed`。现在声明的路径会随 harvest 一起传下去：每个路径先确认在 checkout 内，再 `stat`，存在的文件计入本次改动；提交时先 `git add -A`，再对这些声明路径执行 `git add -f --`。副作用要说清楚：**被忽略的产物经 force-add 后会变成 tracked 文件**，主 checkout 的合并面也因此变大——如果主 checkout 里已经有同名文件（无论是否被忽略）挡在合并路径上，git 会拒绝合并，这条分支按冲突保留，而不是被覆盖。
+**声明的产物与释放门禁。** `git status` 看不见被忽略的路径。如果一个子任务声明了 `dist/out.txt`，而仓库 `.gitignore` 里有 `dist/`，worker 写完这个文件后 checkout 看起来是干净的——旧版本据此判断「没有改动」，删掉 worktree，主 checkout 里什么也没有，run 仍报 `completed`。现在声明的路径会随 harvest 一起传下去：每个路径先确认在 checkout 内，存在的文件计入本次改动；提交时先 `git add -A`，再对这些声明路径执行 `git add -f --`。副作用要说清楚：**被忽略的产物经 force-add 后会变成 tracked 文件**。声明是符号链接时只接受解析后仍在 checkout 内的链接，指向外部的链接跳过并写进 `detail`；声明是目录（`dist/bundle`）时递归纳入其中的文件（上限 500 个）。
 
-释放门禁同一处收紧：只有「harvest 结果为空、文件列表为空、声明产物为 0」时才删除 worktree 和分支。其它情况——包括 harvest 失败、声明产物仍在 checkout 里、分支没有自己的提交但 worktree 里有产物——一律保留，状态记为 `kept-artifacts` 并在 `superagent_status` 里显示「保留了声明产物但未合并」，run 跟着降级为 `partial`，收件箱写明分支在哪、怎么手工收尾。这一条和第 3 轮修复一起生效，避免「文件在磁盘上，但用户拿不到」。
+**worker 自己提交也算数。** worker 自行 `git add -f` + `git commit` 之后 checkout 是干净的，`git status` 什么也不说。harvest 因此会再问一次分支：`git rev-list --count HEAD --not <主 checkout HEAD>`，领先就按 `committed` 走正常合并，不再把「干净」当成「没做事」——旧版本会把这种 worktree 直接释放，留下一条没人合并的孤儿分支。
 
-**隔离范围：只有 worker。** worktree 是给执行子任务准备的边界，不是整个 run 的沙箱。planner、aggregator、verifier（验收 judge）和 reviewer 都不在 worktree 里运行：aggregator 与 verifier 现在带一个 run 专属的 scratch 目录（`<stateDir>/runs/<id>/scratch/<role>`，自带 `.gitignore`）作为 cwd，只读约束仍然依赖 preset；CLI 形态（`teamlead run --backend ...`）没有宿主的 preset 机制，声明的 preset 只在名字对应另一个 CLI 后端时生效，其它情况安全降级并记一行日志——这时只有 cwd 约束能拦住写入，不能当成只读。**planner 目前仍未隔离**，它和会话共享 cwd；这是已知缺口，`superagent_status` 每次都会打印「隔离范围仅限 worker」，不会把 worker 的隔离说成整个 run 的隔离。
+**合并前的同名文件守卫。** 主 checkout 里挡在分支改动路径上的文件分三种处理：未跟踪、字节相同 → 备份后删除，由 merge 重新创建；未跟踪、字节不同 → `skipped`，分支和 worktree 都保留；**被 `.gitignore` 忽略的同名文件同样纳入判断**（读 `git status --ignored --porcelain -uall`，逐个路径 `git check-ignore` 复核），内容相同才删除重建，内容不同一律 `skipped`。旧版本只读普通 `git status`，被忽略的文件不出现在里面，`git merge` 会以退出码 0 直接覆盖它——这条守卫就是为它补的。
+
+**释放门禁。** 只有同时满足四个条件才删除 worktree 和分支：harvest 判 `no-changes`、分支没有领先主 checkout 的提交、checkout 里没有只在磁盘上的声明产物、`git status --ignored` 里没有被忽略且未被声明的文件。其它情况一律保留并说明：harvest 失败、声明产物没进提交、有被忽略但未声明的文件、`changedPaths` 读不到（git 报错不再被当成「没有差异」）。保留时状态记为 `kept-artifacts` 或 `skipped`，`superagent_status` 会打印可执行的收尾动作——把 worktree 里的文件复制到主 checkout，或在 worktree 里 `git add -f` 后提交再合并——run 降级为 `partial`。如果分支已经是 `HEAD` 的祖先（比如用户按提示手工合并过），下一次合并会返回 `no-changes` 并在 `detail` 写明「already merged into HEAD」，然后释放 worktree，不会每次 resume 都重算、把 run 永远卡在 `partial`。
+
+**隔离范围：只有 worker。** worktree 是给执行子任务准备的边界，不是整个 run 的沙箱。planner、aggregator、verifier（验收 judge）和 reviewer 都不在 worktree 里运行：aggregator 与 verifier 现在带一个 run 专属的 scratch 目录（`<stateDir>/runs/<id>/scratch/<role>`，自带 `.gitignore`）作为 cwd，只读约束仍然依赖 preset；CLI 形态（`teamlead run --backend ...`）没有宿主的 preset 机制，声明的 preset 只在名字对应另一个 CLI 后端、并且那个命令确实安装在本机时生效；命令不存在时会回退到原来的后端并记一行降级日志（不再让子进程直接 failed），其它情况同样安全降级——这时只有 cwd 约束能拦住写入，不能当成只读。**planner 目前仍未隔离**，它和会话共享 cwd；这是已知缺口，`superagent_status` 每次都会打印「隔离范围仅限 worker」，不会把 worker 的隔离说成整个 run 的隔离。
 
 **基准目录。** 隔离默认以当前会话所在目录为准（`workspaceBase: "session"`），也就是沙箱边界、声明的交付物和合并目标都指向的那个目录；`workspaceRoot` 只有在指向同一目录时才生效，不一致时 `superagent_status` 会打印 `workspace warning` 并说明用了哪个目录，而不是默默在另一个项目里隔离。`workspaceBase: "config"` 恢复旧行为，始终使用 `workspaceRoot`。
 
