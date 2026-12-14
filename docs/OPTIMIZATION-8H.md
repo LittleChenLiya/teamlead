@@ -692,7 +692,7 @@ squash 合并进 `main`（PR #29），合并 commit 与合并后 main 上的 CI 
 - 分支：`sprint/round7-targeted-guard`，基线 `main` ddbef75（PR #29 合入后）
 - PR：#30（`sprint/round7-targeted-guard` → `main`，未合并，等复审）
 - 开始：2026-12-15T06:34:07+08:00
-- 结束：2026-12-15T07:04:14+08:00（代码、测试与文档；PR CI 全绿见下）
+- 结束：2026-12-15T07:32:49+08:00（代码、测试与文档；红队建议的三处修复与两条用例同在本轮完成）
 
 ### 起点问题
 
@@ -717,8 +717,11 @@ squash 合并进 `main`（PR #29），合并 commit 与合并后 main 上的 CI 
 
 - 删掉 `mergeAll` 内的 `readStatus`、`readIgnored`、`underEntry`。守卫换成 `localOverlaps(keys, branch)`，只看 `changedPaths` 给出的路径：
   - `lstat` 磁盘上没有这个路径 → 没有可覆盖的内容，交给 `git merge` 创建（或由它报错）；
-  - `lstat` 存在且 `git ls-files -z -- <paths>` 说它 tracked → 交给 `git merge` 的合并与冲突检测；只有 `git diff --name-only -z HEAD -- <paths>` 也列出它（有本地改动）时才 `skipped`，与旧语义一致；
+  - `lstat` 存在且 `git ls-files -z -- <paths>` 说它 tracked → 交给 `git merge` 的合并与冲突检测；
   - 存在但未跟踪（含被 `.gitignore` 忽略）→ `git check-ignore -q` 区分并记录 ignored，再按字节判定：与分支同内容 → 备份后删除、由 merge 重建；不同内容 → `skipped`，分支与 worktree 保留。
+- 本地改动优先于合并：`git diff --name-only -z HEAD -- <paths>`（工作区，含删除）**加** `git diff --name-only -z --cached HEAD -- <paths>`（index）取并集，命中即 `skipped`。红队建议 1：只读工作区会漏掉「暂存了删除」「暂存后又改回原样」，把原本 `skipped` + 可执行提示退化成 `failed` + 原始 stderr（实测 `git rm` 后旧实现确实走成 `failed`）。
+- 红队建议 2：`lstat` 结果是符号链接的路径一律 `unsafe`，即使字节相同也不进 `removable`——备份用 `readFile`、回写用 `writeFile`，跟随链接会把符号链接变成普通文件。
+- 红队建议 3：删除「同内容副本」的循环加 try/catch，失败时把已删掉的文件按备份回写、这条分支按 `skipped` 处理，不留下被删一半的 checkout。
 - `git check-ignore` 退出码不是 `0`/`1` 时整条分支 `skipped` 并说明原因，不猜。
 - `overflowHint` 提到模块级 `outputCapHint(result, maxBuffer)`；manager 内新增 `readStatus(cwd, flags, label)`，`uncommittedLeftovers` 复用它（仍是 `--ignored -uall`，fail-safe 不变）。
 - `status()` 改 `-unormal`：未跟踪目录折叠成一条，`dirtyHitsScope` 的路径段前缀比较仍能命中该目录下声明的交付物；读不到时返回带 `outputCapHint` 的 `reason`。
@@ -734,7 +737,7 @@ squash 合并进 `main`（PR #29），合并 commit 与合并后 main 上的 CI 
 
 ### 测试
 
-新增 5 个用例（`test/workspace.test.mjs` 4 个、`test/orchestrator.test.mjs` 1 个），并改写 1 个旧用例，1626 → 1631：
+新增 7 个用例（`test/workspace.test.mjs` 6 个、`test/orchestrator.test.mjs` 1 个），并改写 1 个旧用例，1626 → 1633：
 
 - `a flat root of untracked files does not overflow the merge guard`：300 个 160 字符名文件平铺在仓库根目录，`maxBuffer` 缩到 12 KiB（旧实现的 status 输出约 55 KB），worker 改 `notes.txt` 后 `mergeAll` 仍 `merged`，主 checkout 拿到改动。
 - `a flat untracked root still holds back a branch that overwrites one of its files`：同一棵平铺树（这个用例的文件名压到 80 字符，因为同名文件还要放进 worker 的 worktree，叠加临时目录、池路径与 run id 后会撞 Windows 的 `MAX_PATH`；80 × 300 仍有约 26 KB，是缩小后上限的两倍），分支改写的同名未跟踪文件内容不同 → `skipped`、`files` 点名该路径、本地字节不变。这条防的是「定向检查退化成什么都不检查」。
@@ -742,8 +745,10 @@ squash 合并进 `main`（PR #29），合并 commit 与合并后 main 上的 CI 
 - `an unreadable checkout still says what the output cap means`：注入 status 溢出，`status()` 返回 `ok:false`，`reason` 里保留输出上限、只折叠子目录、`.gitignore` / 移进子目录两条出路。
 - `a git failure with empty stderr still reports its own message`（改写）：溢出注入点从 `status --ignored=matching`（mergeAll 已不再调用）改到 `ls-files`，断言 `skipped`、错误原文可见、分支与 worktree 都保留。
 - `auto isolates when the main checkout cannot be read instead of sharing it`（orchestrator）：`status()` 返回 `ok:false`、计划里两个交付物不相交 → `workspace.mode` 是 `git-worktree`、两个 worker 各拿一份 checkout、`reasons` 里带读取失败原因。旧实现走 shared。
+- `a file staged for deletion holds the branch back instead of failing the merge`（红队建议 1）：主 checkout 里 `git rm notes.txt` 后既没有文件也没有工作区差异，`git diff HEAD` 单独看不到 → 断言 `skipped`、`files: ['notes.txt']`、提示里是 `git stash push -u --all` 而**不含** `fatal:|error:`，删除仍保持暂存、worker 分支原文未动。
+- `an untracked symlink is never treated as run-owned output`（红队建议 2）：主 checkout 的 `link.txt` 是符号链接、字节与分支文件相同 → `skipped`，合并后它仍是符号链接（没被替换成普通文件）。Windows 上创建文件符号链接需要特权，用例按平台 skip。
 
-失败验证：新用例先在旧实现（`ddbef75` 的 `lib/`）上跑，7 条按名字筛出的用例里 6 条失败（根级平铺两条、status 折叠、status 提示、改写后的 ls-files 一条、orchestrator 一条），唯一通过的是同名字筛到的无关用例。实现完成后再做一次抽验：把 `localOverlaps` 临时改回先读一次全量 `git status --porcelain -z -unormal` 并在失败时 skip，两条根级平铺用例立即失败，改回定向检查后重新通过。
+失败验证：新用例先在旧实现（`ddbef75` 的 `lib/`）上跑，7 条按名字筛出的用例里 6 条失败（根级平铺两条、status 折叠、status 提示、改写后的 ls-files 一条、orchestrator 一条），唯一通过的是同名字筛到的无关用例。实现完成后再做一次抽验：把 `localOverlaps` 临时改回先读一次全量 `git status --porcelain -z -unormal` 并在失败时 skip，两条根级平铺用例立即失败，改回定向检查后重新通过。红队建议的两条新用例也在本轮修复前的 head（`80f167d`）上验证过：暂存删除那条是 `failed`（原始 stderr），符号链接那条是 `merged`（被当成同内容的 run 产物），修复后分别变成 `skipped`。
 
 PR CI 第一次跑（`ca65f8a` 的父提交）时，两个 windows job 都失败在「Run tests again」这一步，同一条用例：`git add -A` 报 `open("rrrr…-00000.log"): Filename too long`。原因是用例把 160 字符名文件写进了 worker 的 worktree，而 worktree 路径本身已经带了临时目录、`.superagent/worktrees` 和 run id，叠加后超过 260 字符。把这个用例的文件名压到 80 字符（溢出仍是字节问题，300 × 86 字符约 26 KB）后，本机复跑与重新抽验都通过。ubuntu job 在同一提交上是通过的。
 
@@ -751,48 +756,54 @@ PR CI 第一次跑（`ca65f8a` 的父提交）时，两个 windows job 都失败
 
 ```
 $ npm run check
-# tests 1631
-# pass 1631
+# tests 1633
+# pass 1633
 # fail 0
-# duration_ms 157041.971685
+# duration_ms 177465.383449
 
 > node scripts/check-pack.mjs
 check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the entry points are shipped
 退出码 0
 ```
 
-数目与预期一致：`ddbef75` 基线 1626（#29 的 +6），本轮 +5 = 1631；发布白名单不变，仍是 127 个文件。
+数目与预期一致：`ddbef75` 基线 1626（#29 的 +6），本轮 +7（含红队建议补的 2 条）= 1633；发布白名单不变，仍是 127 个文件。
 
-PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22/24)`、`test (windows-latest, 22/24)`，在 head `5ebf9e7` 上 4/4 通过。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
+PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22/24)`、`test (windows-latest, 22/24)`。红队建议修复前的 head `5ebf9e7` 上 4/4 通过；修复后重跑的结果见 PR #30 的 checks。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
 
 ### 兼容影响
 
 1. **根级平铺的超大未跟踪树不再让合并 `skipped`**：合并的读取量从「整棵 checkout」变成「分支改动路径数」，与未跟踪文件数无关。
-2. **tracked 且本地有改动的同名文件仍 `skipped`**：`git diff HEAD` 定向确认，提示文案（含 `git stash push -u --all`）不变。
-3. **tracked 但本地已删除（未提交）不再挡合并**：旧实现从 `git status` 里看到 ` D` 就 `skipped`；新实现磁盘上没有这个文件，按「没有可覆盖的内容」交给 `git merge` 重建。这是本轮唯一收紧不到位的语义变化，回滚点见下。
-4. **`status()` 改 `-unormal`**：未跟踪目录折叠成一条并参与路径段前缀比较，一个未跟踪目录里只要包含计划声明的交付物路径就会被判为脏（更保守，会多建 worktree，不会少建）；读不到时改为隔离。
-5. **每个合并多 2~4 次 git 调用**（`ls-files`、`diff HEAD`，以及每条未跟踪同名路径的 `check-ignore`），`lstat` 是纯文件系统调用；输出都只与改动路径有关。
+2. **本地改动（工作区或 index）一律 `skipped`，提示不变**：`git diff HEAD` 加 `git diff --cached HEAD` 的并集覆盖编辑、暂存后改回、暂存删除；红队建议 1 之前，暂存删除会走成 `failed` + 原始 stderr。
+3. **tracked 但本地已删除（未提交或已暂存）仍挡合并**：磁盘上没有文件、但两路 diff 里出现该路径 → `skipped`，与第 6 轮之前的状态一致；本轮中途曾放宽成「交给 merge 重建」，按红队建议收回。
+4. **未跟踪的符号链接不再被当作 run 产物**：字节相同也 `skipped`，因为 `readFile` / `writeFile` 的备份回写会把符号链接变成普通文件。代价是这类同名链接要用户自己移走。
+5. **`status()` 改 `-unormal`**：未跟踪目录折叠成一条并参与路径段前缀比较，一个未跟踪目录里只要包含计划声明的交付物路径就会被判为脏（更保守，会多建 worktree，不会少建）；读不到时改为隔离。
+6. **每个合并多 3~5 次 git 调用**（`ls-files`、两路 `diff HEAD`，以及每条未跟踪同名路径的 `check-ignore`），`lstat` 是纯文件系统调用；输出都只与改动路径有关。
 
 ### 风险
 
-- **`lstat` / `check-ignore` 与 merge 之间的时窗**：比较字节之后、`git merge` 之前，用户仍可能改写该文件。窗口与旧的「status → lstat → hash-object」同量级，且没有加锁；缓解是备份原字节，merge 失败时回写。ignored 文件是这个窗口里最危险的一类，因为 git 覆盖它不会报错。
-- **Windows**：符号链接需要特权，`lstat` 对 symlink/junction 的判断沿用既有结论；`check-ignore` 只取退出码，不解析输出，避免大小写与引号差异；所有路径以 `--` 分隔并按 100 条分批，避开 32K 命令行上限。
-- **`git diff HEAD` 依赖 HEAD 存在**：`probe()` 已要求仓库至少有一次提交，无 HEAD 时不会走到守卫。
+- **`lstat` / `check-ignore` / 备份与 merge 之间的时窗**：比较字节之后、`git merge` 之前，用户仍可能改写该文件。窗口与旧的「status → lstat → hash-object」同量级，且没有加锁；缓解是备份原字节，merge 失败时回写，删除失败时也回写（红队建议 3）。ignored 文件是这个窗口里最危险的一类，因为 git 覆盖它不会报错。
+- **时窗内的符号链接**：`lstat` 判定为普通文件之后、删除之前若被换成符号链接，备份的字节仍来自 `readFile`（会跟随链接）。窗口极窄，且只影响这一个路径；红队建议 2 已挡住「一开始就是符号链接」的常规情况，没有引入 `O_NOFOLLOW` 之类的额外机制。
+- **Windows**：符号链接需要特权，`lstat` 对 symlink/junction 的判断沿用既有结论，符号链接用例在 Windows 上按平台 skip；`check-ignore` 只取退出码，不解析输出，避免大小写与引号差异；所有路径以 `--` 分隔并按 100 条分批，避开 32K 命令行上限。
+- **两路 `git diff` 依赖 HEAD 存在**：`probe()` 已要求仓库至少有一次提交，无 HEAD 时不会走到守卫。
 - **未验证**：真实 DSH 宿主与真实 claude/codex/opencode CLI 的端到端路径不在本轮覆盖范围内，仍只有真实 git 临时仓库 + 注入 `maxBuffer` / `exec`。
 
 ### 回滚点
 
-- 按提交单独 revert：守卫定向检查一个提交、auto 隔离判断一个提交、文档一个提交。回滚守卫后回到「`mergeAll` 读全量 `git status -z -unormal` + `--ignored=matching`」的行为，根级平铺场景会重新变成全量 `skipped`（fail-safe，不丢数据）。
+- 按提交单独 revert：守卫定向检查、暂存态/符号链接/删除保护、auto 隔离判断、文档。回滚守卫后回到「`mergeAll` 读全量 `git status -z -unormal` + `--ignored=matching`」的行为，根级平铺场景会重新变成全量 `skipped`（fail-safe，不丢数据）。
 - 无数据迁移、无版本号变化、无新增运行时依赖、无目录或发布白名单变化。已落盘的 run 记录里状态字段不变，旧代码把新记录当普通 `skipped` / `git-worktree` 处理。
 
-### 红队审查（占位）
+### 红队审查
 
-本轮尚未收到红队复审结论，待补。需要重点复核的三处：`localOverlaps` 的 `lstat → check-ignore → hash-object → merge` 时窗、tracked 本地删除的语义变化、`status()` 改 `-unormal` 后 `dirtyHitsScope` 的前缀比较。
+结论：**可合并，无阻断**。红队确认 `ddbef75` 上 `tracked` 的本地删除不会造成数据丢失（文件仍在分支/HEAD 里，最坏是 `failed` + 可读的 stderr），因此原「兼容影响第 3 条」不构成阻断。三条建议已在本轮同分支内处理完：
+
+1. **暂存态漏检（中，已修）**：`git diff --name-only HEAD` 只看工作区对 HEAD，漏掉「index 有改动但工作区等于 HEAD」与已暂存删除，把原本 `skipped` + 可执行建议退化成 `failed` + 原始 stderr。修法是对同一批路径再加 `git diff --name-only --cached HEAD` 取并集（等价于有界的 `git status --porcelain -z -- <paths>`，但不引入目录折叠的解析差异）。用例 `a file staged for deletion holds the branch back instead of failing the merge`：修复前是 `failed`，修复后是 `skipped` 且提示里是 `git stash push -u --all`、不含 `fatal:|error:`。
+2. **符号链接备份（低，已修）**：`sameBlob` 用 `hash-object` 会跟随链接，而备份用 `readFile`、回写用 `writeFile`，merge 失败时未跟踪的符号链接会变成普通文件。修法是 `removable` 只收普通文件：`lstat` 判定为符号链接的路径一律 `unsafe`，不进备份/删除流程。用例 `an untracked symlink is never treated as run-owned output`（Windows 按平台 skip）：修复前是 `merged`（链接被替换），修复后是 `skipped` 且链接原样保留。
+3. **`fsp.rm` 无保护（低，已修）**：删除「同内容副本」的循环加了 try/catch，失败时把已删掉的文件按备份回写、这条分支按 `skipped` 处理，不再留下被删一半的 checkout。这条没有单测（要伪造文件系统删除失败需要注入 `fs`，超出本轮改动面），逻辑在 `mergeAll` 里由人工复核覆盖。
 
 ### 未决问题
 
 1. **`release()` 仍用 `--ignored -uall`**（沿用第 3 轮未决 N5、第 6 轮未决 2）：大 ignored 树或大未跟踪树时溢出成 `kept-leftovers`，fail-safe 但占磁盘。方向是按 `declared` 路径定向判断，需先确认「释放时不能漏掉只在 worktree 里的文件」这条不变量。
 2. **根级平铺仍然影响 `status()` 本身**：auto 策略那次读取仍是全量 `-unormal`，52,000 个根级文件依旧会溢出；本轮只把后果从「共享目录」改成「隔离」，读大小本身没变。
-3. **本地未提交删除不再挡合并**：见「兼容影响」第 3 条；若要保留旧语义，需要在 `lstat` 缺失时补一次 `ls-files --error-unmatch` 判定并归入 `unsafe`，代价是多一次进程。
+3. **删除保护失败没有单测**：红队建议 3 的 `fsp.rm` 失败分支只做了人工复核；要覆盖得给 `createWorkspaceManager` 注入 `fs`，属于测试基建改动。
 4. **只查分支 tip 的 diff**（沿用第 6 轮未决 4）：历史提交里出现又删除的密钥不会触发拦截。
 5. **其它语言 README 未同步**：本轮只改 `README.zh.md`，`README.md` / `README.en.md` / `README.es.md` / `README.ja.md` / `README.ko.md` 的守卫与 auto 段落仍是旧描述。
