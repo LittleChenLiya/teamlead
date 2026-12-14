@@ -3586,6 +3586,40 @@ test('a merge that never happened is partial, and the branch reaches the inbox',
   assert.match(item.reason, /uncommitted changes or the merge conflicted/)
 })
 
+test('a branch that commits credentials is refused, and the inbox says why', async () => {
+  const spawner = twoTaskSpawner()
+  const workspace = fakeWorkspace({
+    mergeOutcomes: worker => (worker.index === 2
+      ? {
+        index: 2,
+        branch: worker.branch,
+        dir: worker.dir,
+        status: 'blocked-credentials',
+        files: ['.env'],
+        detail: 'the branch commits credential file(s) .env, and merging it would copy secrets into the main checkout',
+      }
+      : { index: worker.index, branch: worker.branch, dir: null, status: 'merged', files: [], detail: null }),
+  })
+  const { orchestrator } = orchestratorWith({ spawner, workspace, config: { workspaceIsolation: true } })
+
+  const run = await orchestrator.start({ goal: 'two files, one with a secret', parentSessionId: parent.id, parent })
+  const finished = await orchestrator.status(run.id, 10)
+
+  assert.equal(finished.status, 'partial')
+  const row = finished.workspace.merges.find(merge => merge.index === 2)
+  assert.equal(row.status, 'blocked-credentials')
+  assert.deepEqual(row.files, ['.env'])
+  const item = finished.attention.items.find(entry => entry.source === 'workspace-merge')
+  assert.ok(item, 'the refused branch must reach the attention inbox')
+  // The exact sentence a user needs: what is in the branch, and what merging does.
+  assert.match(item.question, /合并会把密钥带进主 checkout/)
+  assert.match(item.question, new RegExp(`git -C "/state/workspaces/${run.id}/w2" rm --cached \\.env`))
+  // The plain merge recipe is exactly what would copy the secret in, so this
+  // row must not get it — unlike an ordinary skipped merge.
+  assert.doesNotMatch(item.question, new RegExp(`merge --no-ff superagent/${run.id}-w2`))
+  assert.match(item.reason, /credential files/)
+})
+
 test('isolation falls back to the shared directory when the target is not a git repo', async () => {
   const spawner = twoTaskSpawner()
   const workspace = fakeWorkspace({

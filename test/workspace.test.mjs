@@ -793,6 +793,189 @@ test('a large ignored tree does not overflow the merge guard', async () => {
   }
 })
 
+test('a large untracked tree does not overflow the merge guard', async () => {
+  // `--ignored=matching` fixed the ignored case only. With no ignore rule at
+  // all — a checkout that ran `npm install` without a `.gitignore` — the guard's
+  // own `git status --porcelain -z -uall` printed 8,526,014 bytes for 42k
+  // generated files and overflowed the same 8 MiB buffer, so every merge became
+  // an empty "skipped" and the run stayed partial. `-unormal` reports the
+  // directory once; the cap is shrunk instead of building that tree.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    // 300 names are plenty to overflow the shrunken cap (about 56 KB of status
+    // output) while staying under the Windows path limit, which the 8.7 MB
+    // fixture could not.
+    const long = 'n'.repeat(160)
+    await fsp.mkdir(path.join(repo, 'node_modules'))
+    await Promise.all(Array.from({ length: 300 }, (_, index) => fsp.writeFile(
+      path.join(repo, 'node_modules', `${long}-${String(index).padStart(5, '0')}.js`), '',
+    )))
+
+    const manager = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve(), maxBuffer: 12 * 1024 })
+    const work = await manager.prepare({ runId: 'run-big-untracked', index: 1 })
+    await fsp.writeFile(path.join(work.dir, 'notes.txt'), 'worker\n', 'utf8')
+    const harvested = await manager.harvest({ dir: work.dir, branch: work.branch, index: 1 })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+
+    const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+    assert.equal(outcomes[0].status, 'merged', outcomes[0].detail)
+    assert.equal(await fsp.readFile(path.join(repo, 'notes.txt'), 'utf8'), 'worker\n')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('an untracked directory only blocks the paths that really exist', async () => {
+  // Reporting an untracked directory once must not turn into "the whole
+  // directory is in the way": a branch that adds a new file inside it is fine,
+  // while one that overwrites an untracked file is not.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    await fsp.mkdir(path.join(repo, 'generated'))
+    await fsp.writeFile(path.join(repo, 'generated', 'keep.txt'), 'user copy\n', 'utf8')
+    const manager = managerFor(repo)
+
+    const clash = await manager.prepare({ runId: 'run-untracked', index: 1 })
+    await fsp.mkdir(path.join(clash.dir, 'generated'))
+    await fsp.writeFile(path.join(clash.dir, 'generated', 'keep.txt'), 'branch copy\n', 'utf8')
+    assert.equal((await manager.harvest({ dir: clash.dir, branch: clash.branch, index: 1 })).status, 'committed')
+
+    const fresh = await manager.prepare({ runId: 'run-untracked', index: 2 })
+    await fsp.mkdir(path.join(fresh.dir, 'generated'))
+    await fsp.writeFile(path.join(fresh.dir, 'generated', 'fresh.txt'), 'branch copy\n', 'utf8')
+    assert.equal((await manager.harvest({ dir: fresh.dir, branch: fresh.branch, index: 2 })).status, 'committed')
+
+    const outcomes = await manager.mergeAll([
+      { index: 1, dir: clash.dir, branch: clash.branch },
+      { index: 2, dir: fresh.dir, branch: fresh.branch },
+    ])
+    assert.equal(outcomes[0].status, 'skipped', outcomes[0].detail)
+    assert.deepEqual(outcomes[0].files, ['generated/keep.txt'])
+    assert.equal(await fsp.readFile(path.join(repo, 'generated', 'keep.txt'), 'utf8'), 'user copy\n')
+    assert.equal(outcomes[1].status, 'merged', outcomes[1].detail)
+    assert.equal(await fsp.readFile(path.join(repo, 'generated', 'fresh.txt'), 'utf8'), 'branch copy\n')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('a worker commit holding a credential file is refused instead of merged', async () => {
+  // The harvest filter only sees files it stages itself. A worker that runs
+  // `git add -A && git commit` puts `.env` on the branch before harvest looks,
+  // where the old detail still claimed it had been "kept out" and the merge
+  // copied it into the main checkout.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-worker-secret', index: 1 })
+    await fsp.writeFile(path.join(work.dir, '.env'), 'SECRET=1\n', 'utf8')
+    await fsp.writeFile(path.join(work.dir, 'report.txt'), 'report\n', 'utf8')
+    await git(work.dir, ['add', '-A'])
+    await git(work.dir, ['commit', '-m', 'worker commit'])
+    assert.equal((await git(work.dir, ['ls-files', '--', '.env'])).trim(), '.env')
+
+    const harvested = await manager.harvest({
+      dir: work.dir,
+      branch: work.branch,
+      index: 1,
+      artifacts: ['report.txt'],
+    })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+    // The old wording described a commit that did contain the file.
+    assert.match(harvested.detail, /were committed by the worker/)
+    assert.doesNotMatch(harvested.detail, /kept out of the harvest commit/)
+
+    const outcomes = await manager.mergeAll([{
+      index: 1,
+      dir: work.dir,
+      branch: work.branch,
+      artifacts: ['report.txt'],
+    }])
+    assert.equal(outcomes[0].status, 'blocked-credentials', outcomes[0].detail)
+    assert.deepEqual(outcomes[0].files, ['.env'])
+    assert.match(outcomes[0].detail, /credential file\(s\) \.env/)
+    assert.match(outcomes[0].detail, /copy secrets into the main checkout/)
+    // Nothing landed, and nothing was deleted: the branch is what the user fixes.
+    assert.equal((await git(repo, ['ls-files', '--', '.env', 'report.txt'])).trim(), '')
+    assert.equal(await fsp.access(path.join(repo, '.env')).then(() => true, () => false), false)
+    assert.match(await git(repo, ['rev-parse', '--verify', work.branch]), /^[0-9a-f]{40}/)
+    const worktrees = await git(repo, ['worktree', 'list', '--porcelain'])
+    // The path is printed in the platform's own form — forward slashes and its
+    // own casing on Windows — so the branch line is the stable proof that the
+    // worktree is still registered; the directory itself is checked separately.
+    assert.ok(worktrees.includes(`branch refs/heads/${work.branch}`), `the kept worktree is still registered: ${worktrees}`)
+    assert.equal((await fsp.stat(work.dir)).isDirectory(), true)
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('credential templates are committed while the real files stay out', async () => {
+  // `.env.example` and `id_rsa.pub` exist to be committed; refusing them made
+  // the guard look broken. `.env.production` and a private key are still
+  // credentials, so the exception has to stay narrow.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-secret-template', index: 1 })
+    const fixture = {
+      '.env.example': 'SECRET=\n',
+      '.env.sample': 'SECRET=\n',
+      '.env.template': 'SECRET=\n',
+      '.env.production': 'SECRET=1\n',
+      'id_rsa.pub': 'ssh-rsa AAAA\n',
+      'id_rsa': 'PRIVATE\n',
+    }
+    for (const [name, body] of Object.entries(fixture)) {
+      await fsp.writeFile(path.join(work.dir, name), body, 'utf8')
+    }
+
+    const harvested = await manager.harvest({
+      dir: work.dir,
+      branch: work.branch,
+      index: 1,
+      artifacts: ['.env.example', '.env.sample', '.env.template', 'id_rsa.pub'],
+    })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+    assert.doesNotMatch(harvested.detail, /declared path\(s\) not included/)
+    const committed = (await git(work.dir, ['ls-files'])).trim().split('\n').sort()
+    assert.deepEqual(committed, ['.env.example', '.env.sample', '.env.template', 'id_rsa.pub', 'notes.txt'])
+    // The narrowed exception did not open the door for the real files.
+    assert.equal((await git(work.dir, ['ls-files', '--', '.env.production', 'id_rsa'])).trim(), '')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('a per-environment env template is allowed while a local override is not', async () => {
+  // `.env.development.example` is the same kind of template as `.env.example`;
+  // `.env.example.local` is where real values land, so the exception stops
+  // before a suffix that is not one of the template words.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-secret-per-env', index: 1 })
+    await fsp.writeFile(path.join(work.dir, '.env.development.example'), 'SECRET=\n', 'utf8')
+    await fsp.writeFile(path.join(work.dir, '.env.example.local'), 'SECRET=1\n', 'utf8')
+
+    const harvested = await manager.harvest({
+      dir: work.dir,
+      branch: work.branch,
+      index: 1,
+      artifacts: ['.env.development.example', '.env.example.local'],
+    })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+    assert.equal(
+      (await git(work.dir, ['ls-files', '--', '.env.development.example'])).trim(),
+      '.env.development.example',
+    )
+    assert.equal((await git(work.dir, ['ls-files', '--', '.env.example.local'])).trim(), '')
+    assert.match(harvested.detail, /\.env\.example\.local/)
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
 test('a git failure with empty stderr still reports its own message', async () => {
   const repo = await makeRepo()
   const manager = createWorkspaceManager({
@@ -817,6 +1000,31 @@ test('a git failure with empty stderr still reports its own message', async () =
   assert.equal(outcomes[0].status, 'skipped')
   // Not "cannot read ...: ;" — the error itself is what the user needs to see.
   assert.match(outcomes[0].detail, /stdout maxBuffer exceeded/)
+  // And it has to be actionable: a cap failure names the limit and the two ways
+  // out, because "maxBuffer exceeded" alone gives the user nothing to do.
+  assert.match(outcomes[0].detail, /only untracked subdirectories are collapsed/)
+  assert.match(outcomes[0].detail, /\.gitignore rule for node_modules/)
+
+  // The same hint on the status read itself: a flat root with tens of thousands
+  // of files overflows even with `-unormal`, which only collapses directories.
+  const statusFailing = createWorkspaceManager({
+    baseDir: repo,
+    sleep: () => Promise.resolve(),
+    exec: async (command, args, options) => {
+      if (args[0] === 'status' && !args.includes('--ignored=matching')) {
+        const error = new Error('stdout maxBuffer length exceeded')
+        error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+        error.stdout = ''
+        error.stderr = ''
+        throw error
+      }
+      return execFileAsync(command, args, options)
+    },
+  })
+  const unreadable = await statusFailing.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+  assert.equal(unreadable[0].status, 'skipped')
+  assert.match(unreadable[0].detail, /cannot read the main checkout: stdout maxBuffer length exceeded/)
+  assert.match(unreadable[0].detail, /only untracked subdirectories are collapsed/)
 })
 
 test('a credential file is kept out of the harvest commit even without an ignore rule', async () => {
@@ -852,6 +1060,7 @@ test('describeWorkspace turns merge outcomes into lines a user can act on', () =
       { index: 4, status: 'skipped', branch: 'superagent/r-w4', detail: 'the main working directory has uncommitted changes' },
       { index: 5, status: 'kept-artifacts', branch: 'superagent/r-w5', dir: 'C:\\state\\workspaces\\r\\w5', files: ['dist/out.txt'] },
       { index: 6, status: 'kept-leftovers', branch: 'superagent/r-w6', dir: 'C:\\state\\workspaces\\r\\w6', files: ['node_modules/pkg/index.js'] },
+      { index: 7, status: 'blocked-credentials', branch: 'superagent/r-w7', dir: 'C:\\state\\workspaces\\r\\w7', files: ['.env'], detail: 'the branch commits credential file(s) .env' },
     ],
   })
   const text = lines.join('\n')
@@ -880,6 +1089,14 @@ test('describeWorkspace turns merge outcomes into lines a user can act on', () =
   assert.match(text, /\[6\] 没有需要合并的内容，但 worktree 被保留/)
   assert.match(text, /run 不因此降级/)
   assert.doesNotMatch(text.split('\n').find(line => line.includes('[6]')), /复制到 C:\\repo/)
+  // A credential hit is not a merge to finish: the line must not hand out the
+  // merge command that would copy `.env` into the main checkout.
+  const credentialLine = text.split('\n').find(line => line.includes('[7]'))
+  assert.match(credentialLine, /拒绝合并/)
+  assert.match(credentialLine, /合并会把密钥带进主 checkout/)
+  assert.match(credentialLine, /git -C "C:\\state\\workspaces\\r\\w7" rm --cached \.env/)
+  assert.match(credentialLine, /merge --no-ff superagent\/r-w7/)
+  assert.doesNotMatch(credentialLine, /Finish with/)
 })
 
 test('describeWorkspace repeats a workspace base warning instead of hiding it', () => {
