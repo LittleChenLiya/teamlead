@@ -239,6 +239,22 @@ Restart DSH afterwards. The plugin runs on the session's model route, so no extr
 - Long work resumes: goal mode has machine checks and round limits, cron tasks fire on schedule, and a host restart does not end the run.
 - Spending is capped, the cost is printed, and the call log stays next to the artifacts.
 
+## FAQ
+
+**Do I need an API key?** No. teamlead drives the CLI agents you already installed and logged in, and stores no credentials. If a backend is missing, `teamlead doctor` says which command it looked for.
+
+**Does it only work with Claude Code?** No. `run --backend codex` and `--backend opencode` select Codex CLI and OpenCode, and `--agent-command` points at any command that takes a prompt and writes into the working directory.
+
+**What happens if a session dies or I close the terminal?** Run state lives under `~/.teamlead/state`, and `resume` starts only the lines that were not finished. Completed lines are not re-run.
+
+**How does it decide a task line is done?** Each line declares the files or command output it will produce, and the run checks them before marking the line complete. A line that claims success without its artifacts is reported as failed.
+
+**Why parallel lines instead of one long session?** One context degrades as it fills. Splitting a goal into dependency-aware lines keeps each prompt small, and independent lines finish at the same time instead of one after another.
+
+**What stops runaway cost?** Per-run call and token caps: the run stops at the cap and prints what it spent. Standalone CLI mode has no approval gate; approval cards exist only in the DSH plugin.
+
+**Is it a sandbox?** No. Agents write directly to your working tree. Independent lines are expected to own different files, but review before merging and use a branch or worktree for anything risky.
+
 ## Boundaries
 
 - A job one model call can answer is a net loss here.
