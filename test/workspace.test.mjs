@@ -860,7 +860,11 @@ test('a flat untracked root still holds back a branch that overwrites one of its
   // check still runs while the root is too large to list.
   const repo = await makeRepo({ 'notes.txt': 'line one\n' })
   try {
-    const long = 'r'.repeat(160)
+    // 80 characters, not 160: this name also has to exist inside the worker's
+    // worktree, and that path already carries the temp directory, the pool and
+    // the run id. 300 names of 86 characters are still about 26 KB of status
+    // output — twice the shrunken cap — while staying under Windows' MAX_PATH.
+    const long = 'r'.repeat(80)
     const name = `${long}-00000.log`
     await Promise.all(Array.from({ length: 300 }, (_, index) => fsp.writeFile(
       path.join(repo, `${long}-${String(index).padStart(5, '0')}.log`), '',

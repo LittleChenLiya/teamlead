@@ -737,13 +737,15 @@ squash 合并进 `main`（PR #29），合并 commit 与合并后 main 上的 CI 
 新增 5 个用例（`test/workspace.test.mjs` 4 个、`test/orchestrator.test.mjs` 1 个），并改写 1 个旧用例，1626 → 1631：
 
 - `a flat root of untracked files does not overflow the merge guard`：300 个 160 字符名文件平铺在仓库根目录，`maxBuffer` 缩到 12 KiB（旧实现的 status 输出约 55 KB），worker 改 `notes.txt` 后 `mergeAll` 仍 `merged`，主 checkout 拿到改动。
-- `a flat untracked root still holds back a branch that overwrites one of its files`：同一棵平铺树，分支改写的同名未跟踪文件内容不同 → `skipped`、`files` 点名该路径、本地字节不变。这条防的是「定向检查退化成什么都不检查」。
+- `a flat untracked root still holds back a branch that overwrites one of its files`：同一棵平铺树（这个用例的文件名压到 80 字符，因为同名文件还要放进 worker 的 worktree，叠加临时目录、池路径与 run id 后会撞 Windows 的 `MAX_PATH`；80 × 300 仍有约 26 KB，是缩小后上限的两倍），分支改写的同名未跟踪文件内容不同 → `skipped`、`files` 点名该路径、本地字节不变。这条防的是「定向检查退化成什么都不检查」。
 - `status collapses an untracked directory instead of failing on its size`：300 个长名文件放在 `node_modules/`，12 KiB 缓冲下 `status()` 仍 `ok:true`，条目只有 `node_modules/` 一条。
 - `an unreadable checkout still says what the output cap means`：注入 status 溢出，`status()` 返回 `ok:false`，`reason` 里保留输出上限、只折叠子目录、`.gitignore` / 移进子目录两条出路。
 - `a git failure with empty stderr still reports its own message`（改写）：溢出注入点从 `status --ignored=matching`（mergeAll 已不再调用）改到 `ls-files`，断言 `skipped`、错误原文可见、分支与 worktree 都保留。
 - `auto isolates when the main checkout cannot be read instead of sharing it`（orchestrator）：`status()` 返回 `ok:false`、计划里两个交付物不相交 → `workspace.mode` 是 `git-worktree`、两个 worker 各拿一份 checkout、`reasons` 里带读取失败原因。旧实现走 shared。
 
 失败验证：新用例先在旧实现（`ddbef75` 的 `lib/`）上跑，7 条按名字筛出的用例里 6 条失败（根级平铺两条、status 折叠、status 提示、改写后的 ls-files 一条、orchestrator 一条），唯一通过的是同名字筛到的无关用例。实现完成后再做一次抽验：把 `localOverlaps` 临时改回先读一次全量 `git status --porcelain -z -unormal` 并在失败时 skip，两条根级平铺用例立即失败，改回定向检查后重新通过。
+
+PR CI 第一次跑（`ca65f8a` 的父提交）时，两个 windows job 都失败在「Run tests again」这一步，同一条用例：`git add -A` 报 `open("rrrr…-00000.log"): Filename too long`。原因是用例把 160 字符名文件写进了 worker 的 worktree，而 worktree 路径本身已经带了临时目录、`.superagent/worktrees` 和 run id，叠加后超过 260 字符。把这个用例的文件名压到 80 字符（溢出仍是字节问题，300 × 86 字符约 26 KB）后，本机复跑与重新抽验都通过。ubuntu job 在同一提交上是通过的。
 
 `npm run check`（本机 Node v22.23.4，Linux）：
 
