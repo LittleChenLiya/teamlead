@@ -2,11 +2,65 @@ name: publish-mcp-registry
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate only (version gate, tests, pack check, publisher signature); never logs in or publishes"
+        type: boolean
+        default: true
   push:
     tags: ["v*"]
 
 jobs:
+  # Everything that can be proved before the registry is touched. No OIDC token
+  # is minted here, so a dry run holds one permission less than a publish.
+  verify-release:
+    name: release gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check package.json / server.json / plugin.json versions agree
+        run: node scripts/check-release.mjs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          node-version: 22
+      - name: Run tests
+        if: github.event_name == 'workflow_dispatch'
+        run: npm test
+      - name: Check the published file list
+        if: github.event_name == 'workflow_dispatch'
+        run: npm run check-pack
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+      - name: Dry run stops here
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        run: |
+          echo "dry run: version gate, tests, pack check and publisher signature passed; nothing was published"
+
   publish-registry:
+    needs: verify-release
+    # Tag pushes publish for real; a manual run has to opt out of dry_run to do the same.
+    if: github.event_name == 'push' || inputs.dry_run == false
     runs-on: ubuntu-latest
     permissions:
       id-token: write
