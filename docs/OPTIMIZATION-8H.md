@@ -201,11 +201,28 @@ check-release: 1 version mismatch(es)
 
 ### 红队审查
 
-第 1 轮复核结论：不可合并（1 个阻断 + 若干建议），已按上节修复。待第 2 次只读复核确认签名降级判定、本地 `superagent_*` 拒绝与 direct 路径覆盖。
+第 1 轮复核：不可合并（1 个阻断 + 若干建议），已按上节修复。第 2 轮复核：**阻断已解除，可以合并**。
+
+复核方式：
+
+- 重跑签名降级复现：签名实例建绑定 → 同 store 换 token-only → 无签名请求冒用允许 actor，确认不派工、事件为 `unauthorized`、理由为「来源未启用签名，无法验证发起人」。
+- automation 绕过探测：来源触发的自动化走 `router.submit({ origin: 'source' })`，确认继承绑定的 `writePolicy`，不能借自动化绕过只读。
+- `superagent_*` 覆盖：本地受限子代理无法再起一个没有 scope 的 run。
+- 全量 1580 用例与 CI 四个 job（ubuntu/windows × Node 22/24）通过。
+
+残余问题（后续处理，不阻塞合并）：
+
+- P2-1：token-only 期间停在 `retrying` 的事件，在恢复签名后会被恢复扫描重投并派工；是否在降级时把待重试事件一并终态化，需要单独决定。
+- P2-2：控制台/看板的绑定按钮仍会造出空允许列表的绑定，事件全部被拒，需要前端补 actors 输入。
+- P3-1：`eventActor` 可能返回 `*`（平台侧异常身份），当前会落到拒绝，但拒绝理由与「不在允许列表」不区分。
+- P3-2：`prefix*` 形式的 deny 只对规范化短名生效，带命名空间的全名可能不命中。
 
 ### 未决问题
 
-1. 控制台/看板 `sourceBind` 未提供 actors/chatTypes 输入，UI 建出的绑定为空允许列表，事件全部被拒；需要在前端补输入并走同一套校验。
-2. GitHub 绑定未使用 chatTypes（无对应概念），只按 actor 判定；issue 与 issue_comment 共用 objectId 的粒度问题本轮不改，评论者身份已纳入 actors 判定。
-3. 来源触发的自动化规则走 `router.submit({ origin: 'source' })`，会继承绑定的 `writePolicy`，升级后默认只读；若确有需要写工作区的来源自动化，只能通过 `allowWrite: true` 的绑定触发，规则自身无法单独放开。
-4. 绑定粒度为 root 消息/issue 对象，同线程任何人仍可让事件进入登记，只是不再越过身份允许列表。
+1. P2-1：token-only 期间的 `retrying` 事件在恢复签名后会被重投；需要决定降级时是否把待重试事件一并终态化。
+2. P2-2：控制台/看板 `sourceBind` 未提供 actors/chatTypes 输入，UI 建出的绑定为空允许列表，事件全部被拒；需要在前端补输入并走同一套校验。
+3. P3-1：`eventActor` 对异常身份（如 `*`）只做拒绝，理由未单独区分。
+4. P3-2：`prefix*` 工具族拒绝只匹配规范化短名，带命名空间的工具全名需要再确认。
+5. GitHub 绑定未使用 chatTypes（无对应概念），只按 actor 判定；issue 与 issue_comment 共用 objectId 的粒度问题本轮不改，评论者身份已纳入 actors 判定。
+6. 来源触发的自动化规则走 `router.submit({ origin: 'source' })`，会继承绑定的 `writePolicy`，升级后默认只读；规则自身无法单独放开，只能由 `allowWrite: true` 的绑定触发。
+7. 绑定粒度为 root 消息/issue 对象，同线程任何人仍可让事件进入登记，只是不再越过身份允许列表。
