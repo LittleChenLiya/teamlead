@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -303,4 +303,122 @@ test('an unknown flag stops the MCP entry point with a usage message on stderr',
   assert.equal(code, 2)
   assert.equal(stdout, '', 'stdout belongs to JSON-RPC and must stay empty')
   assert.match(stderr, /未知参数/u)
+})
+
+test('demo --replay finishes a whole run with no agent CLI installed', { timeout: 120_000 }, async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  // No --agent-command and no backend on PATH: this is the machine a new user
+  // has before installing anything.
+  const result = await startBin('teamlead.js', [
+    'demo', '--replay',
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+    '--html', path.join(workspace, 'report.html'),
+  ], {
+    env: { ...process.env, TEAMLEAD_LANG: 'zh-CN', TEAMLEAD_NO_TIPS: '1', PATH: '/nonexistent' },
+  }).done
+  assert.equal(result.code, 0, result.stderr)
+  assert.match(result.stderr, /演示目录/u)
+  assert.match(result.stdout, /3\/3 子任务完成/u)
+  assert.match(result.stdout, /没有调用任何模型/u)
+
+  const runs = (await readdir(path.join(stateDir, 'runs'))).filter(name => name.endsWith('.json'))
+  assert.equal(runs.length, 1)
+  const run = JSON.parse(await readFile(path.join(stateDir, 'runs', runs[0]), 'utf8'))
+  assert.equal(run.status, 'completed')
+  assert.equal(run.origin?.kind, 'replay')
+  // Every line went through the independent reviewer, and the declared HTML
+  // page was really written and really checked.
+  assert.deepEqual(run.subtasks.map(item => item.review?.status), ['pass', 'pass', 'pass'])
+  assert.equal(run.subtasks[2].deliverableCheck.verified, 1)
+
+  const page = await readFile(path.join(workspace, 'deliverables', 'demo.html'), 'utf8')
+  assert.match(page, /^<!DOCTYPE html>/)
+  const report = await readFile(path.join(workspace, 'report.html'), 'utf8')
+  assert.match(report, /<html/u)
+})
+
+test('sessions lists every run with its status and the next command', { timeout: 120_000 }, async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const first = await startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+    '--json',
+  ]).done
+  assert.equal(first.code, 0, first.stderr)
+  const run = JSON.parse(first.stdout)
+
+  const listed = await startBin('teamlead.js', ['sessions', '--state-dir', stateDir]).done
+  assert.equal(listed.code, 0, listed.stderr)
+  assert.match(listed.stdout, new RegExp(run.id))
+  assert.match(listed.stdout, /completed/u)
+  assert.match(listed.stdout, /条运行/u)
+
+  const json = await startBin('teamlead.js', ['sessions', '--state-dir', stateDir, '--json']).done
+  assert.equal(json.code, 0, json.stderr)
+  const parsed = JSON.parse(json.stdout)
+  assert.equal(parsed.sessions.length, 1)
+  assert.equal(parsed.sessions[0].id, run.id)
+  assert.equal(parsed.sessions[0].done, parsed.sessions[0].total)
+})
+
+test('answer records the decision a run is waiting on', { timeout: 120_000 }, async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const env = { ...process.env, FAKE_PLAN_MODE: 'multi', FAKE_ATTENTION: '1' }
+  const first = await startBin('teamlead.js', [
+    'run', '整理资料并起草说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+    '--json',
+  ], { env }).done
+  assert.equal(first.code, 0, first.stderr)
+  const run = JSON.parse(first.stdout)
+  assert.ok(run.attention.items.length > 0, 'the fixture asks one question per child')
+
+  const listed = await startBin('teamlead.js', ['sessions', '--state-dir', stateDir]).done
+  assert.match(listed.stdout, /等你处理/u)
+  assert.match(listed.stdout, /teamlead answer/u)
+
+  const answered = await startBin('teamlead.js', [
+    'answer', run.id, '方案 A',
+    '--attention', 'q3',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+  ], { env }).done
+  assert.equal(answered.code, 0, answered.stderr)
+  assert.match(answered.stderr, /已回答 q3/u)
+
+  const stored = JSON.parse(await readFile(path.join(stateDir, 'runs', `${run.id}.json`), 'utf8'))
+  // The answer is durable in the run's own record. The reopen rebuilds the
+  // question list, so the decision is asserted where it is kept, not by
+  // re-reading an item id that the new aggregation replaced.
+  const decision = (stored.followups ?? []).find(entry => entry.kind === 'answer' && entry.attentionId === 'q3')
+  assert.ok(decision, `no recorded answer in ${JSON.stringify(stored.followups ?? [])}`)
+  assert.match(decision.text, /方案 A/u)
+  assert.ok(decision.appliedAt || decision.at)
+})
+
+test('flow and roles work without a backend or a run', async () => {
+  const flows = await startBin('teamlead.js', ['flow', '--state-dir', path.join(os.tmpdir(), `no-such-${Date.now()}`)]).done
+  assert.equal(flows.code, 0, flows.stderr)
+  assert.match(flows.stdout, /bugfix-verify/u)
+  assert.match(flows.stdout, /review-fix/u)
+
+  const shown = await startBin('teamlead.js', ['flow', 'show', 'bugfix-verify']).done
+  assert.equal(shown.code, 0, shown.stderr)
+  assert.match(shown.stdout, /parameters/u)
+  assert.match(shown.stdout, /\{\{symptom\}\}/u)
+
+  const roles = await startBin('teamlead.js', ['roles']).done
+  assert.equal(roles.code, 0, roles.stderr)
+  assert.match(roles.stdout, /复核员/u)
+  assert.match(roles.stdout, /reviewer/u)
 })

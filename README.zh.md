@@ -20,7 +20,42 @@ teamlead report <runId>              # 只打印合并报告
 teamlead doctor                      # 先检查 claude / codex 找不找得到
 ```
 
+什么都没装、只想先看效果：
+
+```bash
+npx -y @xiangyixie/teamlead demo            # 没有 agent CLI 时自动回放，并说明没有调用模型
+npx -y @xiangyixie/teamlead demo --replay   # 强制回放
+```
+
+回放播放一次录制好的运行：计划、并行子任务、交付物检查、独立复核、合并报告都是引擎真实写下的记录，只有子 agent 的回合是录好的。装好 `claude` / `codex` 之后重跑同一条命令就是真实运行。
+
 换别的命令也行：`--agent-command "gemini -p -"`，只要它从 stdin 读 prompt、把答案写到 stdout；整条命令也可以放进 `TEAMLEAD_AGENT_COMMAND`。
+
+### 角色、流程、复核与人拍板（命令行里也有）
+
+```bash
+teamlead roles                                  # 内置角色编队：研究员 / 执行者 / 写作员 / 复核员
+teamlead flow list                              # 可复用流程模板
+teamlead flow show bugfix-verify                # 骨架、参数、什么时候不该用
+teamlead run --flow bugfix-verify \
+  --set symptom="大于 2MB 的文件上传报 500" \
+  --set reproduction="npm test -- upload" \
+  --set expected="上传成功且文件被保存" \
+  --set scope="src/upload/, test/"
+teamlead run "把上传测试修好并证明修好了" --backend codex --reviewer   # 每个子任务完成后独立复核
+teamlead sessions                               # 多会话总控：等你处理 / 正在跑 / 已结束 + 下一步命令
+teamlead answer <runId> "方案 A" --attention q3 # 回答运行提出的问题，继续同一条 run
+teamlead report <runId> --html run.html         # 自包含 HTML 报告（内联 CSS/SVG，无脚本无网络）
+teamlead run "…" --im "$FEISHU_BOT_WEBHOOK"     # 跑完推到飞书群机器人
+```
+
+几条边界写清楚：
+
+- `--reviewer` 在命令行里用的是同一后端的独立子进程，权限和 worker 一样，所以复核结论是证据、不是沙箱边界；宿主里才会用受限预设。
+- 流程模板缺参数会直接报要补哪个 `--set`，不会替你猜默认值。
+- 人工决策只有一个结构化提问入口（`attention`）加一条回答命令，没有"每步都确认"的审批门；审批卡只在 DSH 插件里。
+- `sessions` 读同一批 run 文件，但不假装能切换一个它并不拥有的会话；能开新 run、能点卡片的是宿主里的看板。
+- `--im` 走飞书自定义机器人 webhook，不打印、不落盘那个带密钥的 URL。入站（飞书消息 → 起 run）需要宿主。
 
 Claude Code / Cursor 里想直接派活，就把下面这段加进 MCP 配置（暴露 `teamlead_run`、`teamlead_status`、`teamlead_resume`、`teamlead_list`、`teamlead_report`、`teamlead_cancel` 六个工具）：
 

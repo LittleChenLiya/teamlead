@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dsh-superagent — 一个目标，并行子任务，一份合并报告</title>
+<title>teamlead — 一个目标，并行子任务，一份合并报告</title>
 <style>
   :root {
     --paper: #fbfaf7;
@@ -167,19 +167,20 @@
 <div class="wrap">
 
 <header>
-  <p class="eyebrow">dsh-superagent · DeepSeek Harness 插件</p>
+  <p class="eyebrow">teamlead · CLI / MCP server / DeepSeek Harness 插件</p>
   <h1>一个目标进去，模型拆成并行子任务，一份报告出来。</h1>
   <p class="lede">
-    dsh-superagent 给 DeepSeek Harness 补上"长时任务"这一段：一次调用拿到目标，
-    由模型规划成互不依赖的子任务，默认三个子代理同时跑，结果合并成一份报告。
+    teamlead 给 coding agent 补上"长时任务"这一段：一次调用拿到目标，
+    由模型规划成互不依赖的子任务，多个子代理同时跑，结果合并成一份报告。
     run 的状态和花销写在磁盘上，宿主进程被杀掉之后还能接着跑。
+    同一套引擎有三种形态：<code>teamlead</code> 命令行、MCP server、DeepSeek Harness 插件。
   </p>
   <div class="facts">
     <span>Node ≥ 22.15.0</span>
     <span>dsh ≥ 0.2.2-rc.1 &lt; 0.3.0</span>
     <span>零运行时依赖</span>
+    <span>装不装宿主都能用</span>
     <span>MIT 许可</span>
-    <span>个人项目，与 DeepSeek 无关</span>
   </div>
 </header>
 
@@ -204,7 +205,7 @@
 </section>
 
 <section>
-  <h2><span class="num">02</span>三件核心能力</h2>
+  <h2><span class="num">02</span>它能做的事</h2>
 
   <div class="cap">
     <div class="head">
@@ -326,21 +327,118 @@ cost: ¥0.1016 (estimate; all models priced)</code></pre>
       <a href="../e2e/transcripts/watch-panel.log">docs/e2e/transcripts/watch-panel.log</a>。
     </p>
   </div>
-</section>
 
+  <div class="cap">
+    <div class="head">
+      <h3>角色编队与独立复核</h3>
+      <span class="tag">roles · reviewer</span>
+    </div>
+    <p>
+      内置四个执行角色：研究员、执行者、写作员、复核员（<code>teamlead roles</code> 可看）。
+      复核员是真的独立子进程：每个子任务完成后，它拿目标、验收条件和实际文件去核对，
+      给出 <code>pass</code> / <code>fail</code> 和证据；没通过的子任务标成
+      <code>unverified</code>，不会当成完成。
+    </p>
+    <ul>
+      <li>命令行里用 <code>--reviewer</code> 打开（宿主里由受限预设提供，CLI 用同一后端的独立子进程，权限与 worker 相同，所以复核是建议性的）。</li>
+      <li>复核结论写在 run 记录里，<code>teamlead status</code> 与 HTML 报告都能看到，不是只看一句"已完成"。</li>
+    </ul>
+  </div>
+
+  <div class="cap">
+    <div class="head">
+      <h3>可复用 Flow 与模板</h3>
+      <span class="tag">flow · template</span>
+    </div>
+    <p>
+      常见的长任务只有几种形状：修 bug 并证明修好了、审代码并把确认的缺陷修掉、按代码更新文档、
+      研究一个问题并写报告。这些形状写成模板：固定骨架 + 具名空位 + 什么时候不该用。
+      模板只产出一个目标字符串，仍然走正常的规划、预算和配额。
+    </p>
+    <pre><code>teamlead flow list
+teamlead flow show bugfix-verify
+teamlead run --flow bugfix-verify --set symptom="..." --set reproduction="..." \
+  --set expected="..." --set scope="src/"</code></pre>
+    <p class="note" style="border:0;padding:0">
+      缺参数会直接报出要补哪个 <code>--set</code>，不会替你填一个"看起来合理"的默认值。
+      模板存在 <code>&lt;stateDir&gt;/templates/&lt;id&gt;.json</code>，字段与内置模板完全一致。
+    </p>
+  </div>
+
+  <div class="cap">
+    <div class="head">
+      <h3>需要人拍板时才停</h3>
+      <span class="tag">attention · answer</span>
+    </div>
+    <p>
+      子代理只能用 <code>attention</code> 协议提一个结构化问题（问题、选项、为什么你不能决定），
+      这条问题会变成一张待办；其余不依赖该答案的工作照常做完。回答之后运行继续，
+      不是另起一条新的 run。
+    </p>
+    <pre><code>teamlead sessions                                   # 哪些 run 在等你
+teamlead answer 20261214T134215-32b1 "方案 A" --attention q3</code></pre>
+    <p class="note" style="border:0;padding:0">
+      DSH 插件里这一步是会话中的审批卡；命令行里就是上面这条命令。
+      通用"每步都确认"的审批门没有提供——那会把长任务拆成一次次人工等待。
+    </p>
+  </div>
+
+  <div class="cap">
+    <div class="head">
+      <h3>交付物：HTML 与 IM 出口</h3>
+      <span class="tag">--html · --im</span>
+    </div>
+    <p>
+      子任务可以声明交付文件，运行结束前逐个检查大小与类型（HTML 按文本校验，图片要真的是图片，
+      不是改后缀）。没写出来的文件算失败，不会算成功。报告本身也能直接生成一页自包含 HTML
+      （内联 CSS/SVG，无脚本、无网络），或者推到飞书群机器人。
+    </p>
+    <pre><code>teamlead run "整理成发布说明" --backend codex --html release.html
+teamlead report 20261214T134215-32b1 --html run.html --im "$FEISHU_BOT_WEBHOOK"</code></pre>
+    <p class="note" style="border:0;padding:0">
+      IM 用的是飞书自定义机器人 webhook：一次 HTTPS POST，不需要应用凭据。
+      webhook 里有密钥，所以它不会被打印、也不会写进错误信息或 run 记录。
+      DSH 插件里的飞书入口是"事件进来 → 在同一个话题里回复"，那是宿主侧的能力，CLI 没有入站。
+    </p>
+  </div>
+
+  <div class="cap">
+    <div class="head">
+      <h3>零后端回放与多会话总控</h3>
+      <span class="tag">demo --replay · sessions</span>
+    </div>
+    <p>
+      什么 agent CLI 都没装的机器上，<code>teamlead demo</code> 也不空手退出：它播放一次录制好的运行，
+      计划、并行子任务、交付物检查、独立复核、合并报告都是真实写下的记录，只是子 agent 的回合是回放的，
+      并且会在输出里说明"没有调用模型"。想装好之后再跑真实版本，直接重跑同一条命令即可。
+    </p>
+    <pre><code>teamlead demo --replay          # 不调用模型、不联网，在状态目录下的演示目录里跑
+teamlead sessions               # 总控视图：等你处理 / 正在跑 / 已结束，每行给出下一条命令
+teamlead sessions --json        # 同一份数据给脚本用</code></pre>
+    <p class="note" style="border:0;padding:0">
+      宿主里的看板（Board）能开新 run、在会话里回答问题；终端里的
+      <code>sessions</code> 读同一批 run 文件，但只给出"下一条该敲的命令"，
+      不假装能切换一个它并不拥有的会话。
+    </p>
+  </div>
+</section>
 <section>
   <h2><span class="num">03</span>安装</h2>
   <div class="install">
-    <pre><code>dsh plugin --profile web add @xiangyixie/dsh-superagent@0.9.3</code></pre>
+    <pre><code>dsh plugin --profile web add @xiangyixie/teamlead@0.28.9</code></pre>
     <p class="note" style="border:0;padding:0">
-      行里的版本号只是本页写作时的值，<strong>以 README 的固定安装行为准</strong>。
+      行里的版本号是本文写作时 npm 上的版本，<strong>以 README 的固定安装行为准</strong>；
+      仓库里 <code>package.json</code>、<code>plugin-index.json</code> 和 CHANGELOG 三处的版本号必须一致，
+      有测试盯着这件事。
       必须写版本号：不写时 pnpm 的最小发布年龄策略会跳过刚发布的版本，装到一个旧的却报告成功。
       不要 <code>npm i -g dsh</code>——npm 上的 <code>dsh</code> 是另一个包。
     </p>
   </div>
-  <p style="margin-top:16px">装完用 <code>dsh --profile web --dump-config</code> 确认有下面两行，否则插件装了但没挂载，工具不会存在：</p>
+  <p style="margin-top:16px">只想先看看效果、不想装宿主也不想装 agent CLI：</p>
+  <pre><code>npx -y @xiangyixie/teamlead demo</code></pre>
+  <p>装完用 <code>dsh --profile web --dump-config</code> 确认有下面两行，否则插件装了但没挂载，工具不会存在：</p>
   <pre><code>- id: superagent
-  name: @xiangyixie/dsh-superagent</code></pre>
+  name: @xiangyixie/teamlead</code></pre>
   <p>从零跑通第一个任务的分步操作在 <a href="quickstart.md">quickstart.md</a>。</p>
 </section>
 
@@ -358,8 +456,8 @@ cost: ¥0.1016 (estimate; all models priced)</code></pre>
         <td>run 是后台推进的。<code>wait_seconds</code> 用完就返回 <code>next: superagent_status …</code>，不会为了等它结束而阻塞整个会话。</td>
       </tr>
       <tr>
-        <td class="n">中间需要人工审批</td>
-        <td>没有中途暂停等确认的通道。子任务可以留一条 <code>attention</code> 提问，但那是在 run 结束前后送达，不是审批门。</td>
+        <td class="n">要一个"每步都点确认"的审批门</td>
+        <td>只提供结构化提问（<code>attention</code>）加一条回答命令 <code>teamlead answer</code>，不是逐步审批。审批卡只在 DSH 插件里有。</td>
       </tr>
       <tr>
         <td class="n">需要多级委派</td>
@@ -378,7 +476,7 @@ cost: ¥0.1016 (estimate; all models priced)</code></pre>
 </section>
 
 <footer>
-  <p>dsh-superagent 是个人项目，与 DeepSeek 及 DeepSeek Harness 维护者无关，MIT 许可。</p>
+  <p>teamlead 是个人项目，与 DeepSeek 及 DeepSeek Harness 维护者无关，MIT 许可。旧名 <code>dsh-superagent</code> / 旧包 <code>@xiangyixie/dsh-superagent</code> 已废弃，插件 id 与工具名不变。</p>
   <p>
     本页引用的数字都来自仓库内记录：
     <a href="../e2e-2026-11-14.md">docs/e2e-2026-11-14.md</a>（真实宿主运行）、

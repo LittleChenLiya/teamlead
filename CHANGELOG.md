@@ -1,5 +1,25 @@
 # Changelog
 
+## 未发布（当前工作区）
+
+- 三处版本号对齐：`package.json`、`plugin-index.json`、本文件；站点里的安装指引从旧包名 `@xiangyixie/dsh-superagent@0.9.3` 改回当前包 `@xiangyixie/teamlead`，`docs/site/quickstart.md` 里的 Node 下限与包名同步修正。
+- 英文 README（`README.md` 与 `README.en.md`，两份已对齐为同一内容）和站点补上已有能力的叙述：角色编队、可复用 Flow、人拍板节点、HTML 交付物、独立复核、飞书 IM 入口、多会话总控。
+- `teamlead demo` 支持无后端回放：机器上没有 `claude` / `codex` / `opencode` 时不再直接预检失败退出，而是播放一次录制好的运行（计划、并行子任务、交付物检查、独立复核、合并报告都是引擎真实写下的记录），并说明这是回放、没有调用模型。`--replay` 可强制执行。
+- 回放默认在状态目录下的演示目录里跑并写出一页 HTML 交付物，不碰用户自己的仓库。
+- CLI 新增 `--reviewer`：每个子任务完成后用独立子进程复核；此前这项能力只能在宿主里打开（需要宿主预设），CLI 用 `reviewerAllowSameBackend` 显式声明「与 worker 同一后端」，不再静默跳过。
+- CLI 新增 `--flow <id>` / `--set name=value`、`teamlead flow [list|show]`：直接复用 `lib/templates.js` 的流程模板；缺参数时报出要补的 `--set`。
+- CLI 新增 `teamlead roles`：列出内置角色编队（研究员 / 执行者 / 写作员 / 复核员）。
+- CLI 新增 `teamlead sessions`（含 `--json`）：多会话总控视图，按「等你处理 / 正在跑 / 已结束」分组，每行给出下一步命令；`teamlead answer <runId> "<答复>"` 让等待人工决策的运行继续。
+- CLI 新增 `report --html <文件>`、`run/demo --html`：用 `lib/report.js` 生成自包含 HTML 报告。
+- CLI 新增 `--im <webhook>`：跑完把结果推到飞书群机器人（自定义机器人 webhook），失败只警告不影响运行结果。
+- 修复依赖调度的一处漏跑：一轮调度在保存状态期间有子任务结束、导致后续子任务依赖已满足但调度循环因「没有在跑的」直接退出时，现在会再调度一轮，不再留下 `pending`。
+- 交付物检查接受 `kind: "html"`（按文本校验），此前声明 HTML 会被判为 `unverified`。
+- 验证：本轮改动后的 `npm run check` 结果见交付说明。
+
+## 0.28.9 — 2026-12-14
+
+- npm 已发布此版本。0.28.2–0.28.9 发布时没有逐条记录，本文件不补写当时未记录的内容。
+
 ## 0.28.1 — 2026-12-08
 
 - Node 下限从 `>=24.9.0` 放宽到 `>=22.15.0`。真实下限是 22.15：`lib/usage.js` 要解 zstd 会话日志，而 `zlib.zstdDecompressSync` 从 22.15 才有，再低就静默读不出用量。

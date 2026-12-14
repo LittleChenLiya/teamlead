@@ -6,13 +6,16 @@ A team lead for Codex, Claude Code and other coding agents: one goal becomes par
 
 The same engine ships as the `teamlead` CLI, an MCP server and a DeepSeek Harness plugin. Your agent understands and calls; teamlead schedules, executes and keeps a recoverable record.
 
-[![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![MCP Registry](https://img.shields.io/badge/MCP-Registry-2f81f7)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.LittleChenLiya/teamlead) [![Glama score](https://glama.ai/mcp/servers/LittleChenLiya/teamlead/badges/score.svg)](https://glama.ai/mcp/servers/LittleChenLiya/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
+[![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![MCP Registry](https://img.shields.io/badge/MCP-Registry-2f81f7)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.LittleChenLiya/teamlead) [![Glama score](https://glama.ai/mcp/servers/LittleChenLiya/teamlead/badges/score.svg)](https://glama.ai/mcp/servers/LittleChenLiya/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com) [![Listed in Awesome MCP Servers](https://sagargupta.online/awesome-mcp-servers/badge.svg)](https://github.com/Sagargupta16/awesome-mcp-servers) [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/littlechenliya/teamlead)
 
 Listed in [awesome-mcp-servers](https://github.com/Sagargupta16/awesome-mcp-servers), [Awesome-MCP-ZH](https://github.com/yzfly/Awesome-MCP-ZH), [awesome-mcp-list](https://github.com/MobinX/awesome-mcp-list), [awesome-agent-orchestrators](https://github.com/andyrewlee/awesome-agent-orchestrators) and [mcpservers.org](https://mcpservers.org/servers/littlechenliya/teamlead).
 
 ```bash
 # First run: a read-only repo tour; uses your existing Claude/Codex login
 npx -y @xiangyixie/teamlead demo
+
+# Nothing installed yet? The same command replays a recorded run instead
+npx -y @xiangyixie/teamlead demo --replay
 
 # Connect Codex and/or Claude Code: register MCP and the auto-dispatch rules
 npx -y @xiangyixie/teamlead setup --host codex
@@ -22,7 +25,7 @@ npx -y @xiangyixie/teamlead setup --host claude
 npx -y @xiangyixie/teamlead run "Group feedback.csv into three themes and write a one-page release note into deliverables/" --backend codex
 ```
 
-Node ≥ 22.15, zero runtime dependencies, state stays local. `demo` starts a read-only repository tour through the selected backend; run `teamlead doctor` first to check it. `setup` backs up existing files first; add `--dry-run` to preview changes.
+Node ≥ 22.15, zero runtime dependencies, state stays local. `demo` starts a read-only repository tour through the selected backend; when no `claude` / `codex` / `opencode` is installed it falls back to a recorded replay, says so, and still writes a real run record, a real artifact check, a real review and a real merged report. `teamlead doctor` shows which backend it would use. `setup` backs up existing files first; add `--dry-run` to preview changes.
 
 The npm package is `@xiangyixie/teamlead`, published by the same author as the GitHub account [LittleChenLiya](https://github.com/LittleChenLiya).
 
@@ -63,6 +66,88 @@ teamlead doctor                      # which command is used, where state lives
 ```
 
 `doctor` lists whether `claude` / `codex` / `opencode` are found, and when it falls back to the copy a desktop app installed. Child agents use those CLIs' own login state; teamlead never stores a key.
+
+## Roles, reusable flows, and the moments a person decides
+
+Five things used to exist only in the engine and the Chinese manual. They are now first-class in the CLI, so a terminal user gets the same team the host console shows.
+
+### Roles: `teamlead roles`
+
+Four built-in execution roles ship with the engine: 研究员 (researcher), 执行者 (executor), 写作员 (writer) and 复核员 (reviewer), each with its own tools and permissions. `teamlead roles` prints the roster; the host console assigns them to subtasks.
+
+```bash
+teamlead roles
+```
+
+### Independent review: `--reviewer`
+
+With `--reviewer`, every finished line is inspected by a **separate child process** before its result counts. The reviewer gets the goal, the acceptance conditions and the workspace, returns `{"verdict":"pass"|"fail", evidence, issues}`, and a rejected line is marked `unverified` instead of being reported as done.
+
+```bash
+teamlead run "fix the failing upload test and prove it" --backend codex --reviewer
+```
+
+A host reviewer runs under a preset that removes write tools. The CLI has no host presets, so `--reviewer` uses a child of the same backend: the same permissions as the worker it inspects. Treat its verdict as evidence, not as a sandbox boundary.
+
+### Reusable flows: `teamlead flow`, `--flow`
+
+Long work has a few recurring shapes. They are written down once as templates — a fixed skeleton with named holes, plus when *not* to use them — and reused instead of retyping the prompt.
+
+```bash
+teamlead flow list
+teamlead flow show bugfix-verify
+teamlead run --flow bugfix-verify \
+  --set symptom="upload returns 500 for files over 2 MB" \
+  --set reproduction="npm test -- upload" \
+  --set expected="the upload succeeds and the file is stored" \
+  --set scope="src/upload/, test/"
+```
+
+Four built-ins ship: `bugfix-verify`, `review-fix`, `docs-examples`, `research-report`. A missing parameter is refused with the exact `--set` to add; a template never fills in a plausible default. Custom flows live in `<stateDir>/templates/<id>.json` with the same fields.
+
+### The human decision gate: `attention` + `teamlead answer`
+
+A worker that genuinely needs your call ends its reply with one structured question (question, options, why it cannot decide), and delivers everything that does not depend on the answer. The run keeps that question as an open item; answering it continues **the same run** instead of starting a new one.
+
+```bash
+teamlead sessions                                        # which runs are waiting on you
+teamlead answer 20261214T134215-32b1 "方案 A" --attention q3
+```
+
+In DeepSeek Harness this is the approval card you click; standalone it is that command. A generic "confirm every step" gate is deliberately not offered — it turns long work into a queue of prompts.
+
+### HTML deliverables: `--html`, and checked artifacts
+
+A subtask can declare the files it will produce; the run checks size and type before the line counts (HTML is verified as text, an image must really be an image, not a renamed text file). A declared file that is missing fails the line. The run report itself also renders as one self-contained HTML page — inline CSS and SVG, no scripts, no network:
+
+```bash
+teamlead run "turn the feedback into a release note" --backend codex --html release.html
+teamlead report <runId> --html run.html
+```
+
+### IM entry: `--im`
+
+Send the finished run to a Feishu group bot. One HTTPS POST to a custom-bot webhook, no app credentials, no SDK:
+
+```bash
+teamlead run "..." --backend codex --im "$FEISHU_BOT_WEBHOOK"
+```
+
+The webhook URL carries the bot secret, so it is never printed, never written into an error and never stored in the run record. A failed delivery warns and leaves the run result untouched.
+
+Hosted in DeepSeek Harness, the Feishu integration goes further: an event starts a run and the answer is posted back into the same thread. That inbound side needs a host; the CLI has the outbound side only.
+
+### Multi-session control: `teamlead sessions`
+
+The host board shows live cards because it sits inside a session that can start and answer runs. The terminal equivalent reads the same run files and answers "what needs me, what is running, what can be resumed":
+
+```bash
+teamlead sessions
+teamlead sessions --json
+```
+
+Each row carries status, progress, age and the next command (`status --wait`, `resume`, `answer`). It does not pretend to switch a conversation it does not own; the run records under `~/.teamlead/state` are the shared truth between the terminal, the board and the host.
+
 
 ### OpenCode: the desktop app already brings a CLI
 
@@ -230,6 +315,7 @@ Restart DSH afterwards. The plugin runs on the session's model route, so no extr
 ## What it does today
 
 - Simple goals are executed directly; complex ones become parallel subtasks, four at a time by default.
+- Four execution roles, reusable flows, an independent reviewer, a human decision gate, HTML deliverables, an IM exit and a terminal session overview are reachable from the CLI, not only from the host console.
 - Reads the repository ontology (modules, entry points, dependencies, conventions) before dispatching, so it knows where the work goes. No paid model calls, no source changes.
 - Progress, your added requirements, and artifacts stay in one conversation; standalone, the same records land in the state directory where you can read them later.
 - Each run records decisions, dead ends, and next steps; the relevant ones come back before the next plan. Notes are searchable, editable, deletable, timestamped and sourced.
@@ -241,6 +327,10 @@ Restart DSH afterwards. The plugin runs on the session's model route, so no extr
 
 ## FAQ
 
+**Can I see what it does before installing anything?** Yes. `npx -y @xiangyixie/teamlead demo` needs neither a host nor an agent CLI: with no backend installed it replays a recorded run and says so. The plan, the parallel lines, the artifact check, the independent review and the merged report are real records; only the child turns are recorded. Install `claude` / `codex` and rerun the same command for the live version.
+
+**Do I need a host for roles, flows, review, the decision gate and IM?** No. `teamlead roles`, `teamlead flow`, `--reviewer`, `teamlead answer`, `teamlead sessions`, `--html` and `--im` all work from the terminal. Two things stay host-side: the clickable approval card, and the inbound Feishu event that starts a run from a chat message.
+
 **Do I need an API key?** No. teamlead drives the CLI agents you already installed and logged in, and stores no credentials. If a backend is missing, `teamlead doctor` says which command it looked for.
 
 **Does it only work with Claude Code?** No. `run --backend codex` and `--backend opencode` select Codex CLI and OpenCode, and `--agent-command` points at any command that takes a prompt and writes into the working directory.
@@ -251,7 +341,7 @@ Restart DSH afterwards. The plugin runs on the session's model route, so no extr
 
 **Why parallel lines instead of one long session?** One context degrades as it fills. Splitting a goal into dependency-aware lines keeps each prompt small, and independent lines finish at the same time instead of one after another.
 
-**What stops runaway cost?** Per-run call and token caps: the run stops at the cap and prints what it spent. Standalone CLI mode has no approval gate; approval cards exist only in the DSH plugin.
+**What stops runaway cost?** Per-run call and token caps: the run stops at the cap and prints what it spent. There is no per-step approval gate: standalone, a run either answers its own question or leaves one open for `teamlead answer`; approval cards exist only in the DSH plugin.
 
 **Is it a sandbox?** No. Agents write directly to your working tree. Independent lines are expected to own different files, but review before merging and use a branch or worktree for anything risky.
 

@@ -385,6 +385,7 @@ test('terminal runs do not resurrect stale planner questions or answer instructi
     nextSteps: [],
   }, { answerChannel: 'standalone' })
   assert.ok(standalone.nextSteps.every(text => !text.includes('superagent_answer')))
+  assert.ok(standalone.nextSteps.some(text => text.includes('teamlead answer')))
   assert.ok(standalone.nextSteps.some(text => text.includes('new goal')))
 
   const open = { ...stale, status: 'planning', subtasks: [] }

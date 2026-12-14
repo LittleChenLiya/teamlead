@@ -27,60 +27,60 @@
       },
       "versions": [
         {
-          "version": "0.27.15",
-          "publishTimestamp": 1796357376,
+          "version": "0.28.9",
+          "publishTimestamp": 1797249543,
           "source": {
             "type": "git",
             "url": "https://github.com/LittleChenLiya/teamlead",
-            "commit": "57acef6fed6d7a7e1bce4dff35b4e7f1d964f2fd"
+            "commit": "2aa1c9266b3c1cbdbc970dbe0daeff52791a5716"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.1 <0.3.0-0"
           }
         },
         {
-          "version": "0.27.14",
-          "publishTimestamp": 1796355944,
+          "version": "0.28.8",
+          "publishTimestamp": 1797244935,
           "source": {
             "type": "git",
             "url": "https://github.com/LittleChenLiya/teamlead",
-            "commit": "ea960804cd3f96b9b926756a0cdb4ae0d600566b"
+            "commit": "52827496f64d1a3ae5d97aafea8d7fcb064e2305"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.1 <0.3.0-0"
           }
         },
         {
-          "version": "0.27.13",
-          "publishTimestamp": 1796352600,
+          "version": "0.28.7",
+          "publishTimestamp": 1797083873,
           "source": {
             "type": "git",
             "url": "https://github.com/LittleChenLiya/teamlead",
-            "commit": "3b8fdd9303afb9f470d73b9e0bf721cee6547253"
+            "commit": "e338c10e265fa7c54e9a9d5683d9625feb296613"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.1 <0.3.0-0"
           }
         },
         {
-          "version": "0.27.12",
-          "publishTimestamp": 1796350978,
+          "version": "0.28.6",
+          "publishTimestamp": 1797083272,
           "source": {
             "type": "git",
             "url": "https://github.com/LittleChenLiya/teamlead",
-            "commit": "0d77c1fdce71d4b329c03b6cdadc1c08daabf109"
+            "commit": "2bb61cd320e78961211702a5ebd79c97c2c94208"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.1 <0.3.0-0"
           }
         },
         {
-          "version": "0.27.11",
-          "publishTimestamp": 1796346808,
+          "version": "0.28.5",
+          "publishTimestamp": 1797082113,
           "source": {
             "type": "git",
             "url": "https://github.com/LittleChenLiya/teamlead",
-            "commit": "f2fc1c7178eb5a187042f124557acedbcedc911e"
+            "commit": "77966db814808cdb732980ed9b28aa207259170d"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.1 <0.3.0-0"

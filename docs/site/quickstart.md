@@ -1,8 +1,12 @@
 # 从零到跑通第一个 run
 
 面向第一次装这个插件的人。每一步都给出命令和"应该看到什么"；命令可以直接照抄。
-版本按 `0.25.0` 写。文中出现的 run id、token 数和费用来自仓库内的真实运行记录，
-你自己的数字会不一样。
+包名是 `@xiangyixie/teamlead`（旧名 `dsh-superagent` 已废弃）。文中出现的 run id、
+token 数和费用来自仓库内的真实运行记录，你自己的数字会不一样。
+
+> 只想先看效果、不装宿主也不装 agent CLI：`npx -y @xiangyixie/teamlead demo`。
+> 机器上没有 `claude` / `codex` / `opencode` 时它会自动回放一次录制好的运行，
+> 输出里会说明"没有调用模型"。
 
 > 约定：下面用 `dsh` 指代宿主命令。如果 `dsh` 不在 `PATH` 上，把它换成
 > `npx @deepseek-ai/dsh@0.2.2-rc.1`。**不要** `npm i -g dsh`，npm 上的 `dsh`
@@ -16,7 +20,7 @@
 node -v
 ```
 
-应该是 `v24.9.0` 或更高。宿主本身低于这个版本会拒绝启动，插件跟着拒绝。
+应该是 `v22.15.0` 或更高。低于这个版本，插件读不出用量（会话日志要解 zstd）。
 
 ```bash
 npx @deepseek-ai/dsh@0.2.2-rc.1 --version
@@ -30,10 +34,12 @@ npx @deepseek-ai/dsh@0.2.2-rc.1 --version
 ## 第 2 步：把插件装进一个 profile
 
 ```bash
-dsh plugin --profile web add @xiangyixie/dsh-superagent@0.25.0
+dsh plugin --profile web add @xiangyixie/teamlead@0.28.9
 ```
 
-`web` 换成你实际用的 profile（`headless` 也可以）。三个容易踩的点：
+`web` 换成你实际用的 profile（`headless` 也可以），版本号换成你要装的那个——
+`package.json`、`plugin-index.json` 和 CHANGELOG 三处的当前版本一致，以它们为准。
+三个容易踩的点：
 
 1. **必须写版本号。** 不写版本时，pnpm 的"最小发布年龄"策略会跳过几小时内刚发布的
    版本，装到一个旧的，命令仍然显示成功。
@@ -45,7 +51,7 @@ dsh plugin --profile web add @xiangyixie/dsh-superagent@0.25.0
 
 ```bash
 npm pack
-dsh plugin --profile web add ./xiangyixie-dsh-superagent-0.25.0.tgz
+dsh plugin --profile web add ./xiangyixie-teamlead-0.28.9.tgz
 ```
 
 ---
@@ -59,15 +65,15 @@ dsh --profile web --dump-config
 在输出里找这两行：
 
 ```yaml
-# == @xiangyixie/dsh-superagent
+# == @xiangyixie/teamlead
 - id: superagent
-  name: @xiangyixie/dsh-superagent
+  name: @xiangyixie/teamlead
 ```
 
 找不到这个块，说明包装上了但没挂载，工具不会存在。再确认一下实际落地的版本：
 
 ```bash
-npm ls --prefix ~/.dsh/profiles/web @xiangyixie/dsh-superagent
+npm ls --prefix ~/.dsh/profiles/web @xiangyixie/teamlead
 ```
 
 （Windows 上是 `%USERPROFILE%\.dsh\profiles\web`；如果你设了 `DSH_HOME`，
@@ -98,10 +104,11 @@ profile 指向别的路由时，变量名跟着路由变（DashScope 是 `DASHSC
 state 目录：
 
 ```text
-[dsh-superagent] registered 6 tools; state C:\Users\you\.dsh\state\superagent
+[superagent] registered 15 tools; state C:\Users\you\.dsh\state\superagent
 ```
 
-只看到别的东西、没有 `[dsh-superagent]` 行，去宿主日志里搜这个前缀。
+工具条数会随配置变化（关闭 ontology 时少一个），关键是那行 `registered … tools; state …`。
+只看到别的东西、没有这一行，去宿主日志里搜 `registered` 或插件 id `superagent`。
 
 ---
 
@@ -154,12 +161,12 @@ report:
 另开一个终端，不需要连会话，也不需要宿主还活着：
 
 ```bash
-PKG="${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@xiangyixie/dsh-superagent"
+PKG="${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@xiangyixie/teamlead"
 node "$PKG/bin/watch.js"
 ```
 
 ```powershell
-$PKG = "$HOME\.dsh\profiles\web\node_modules\@xiangyixie\dsh-superagent"
+$PKG = "$HOME\.dsh\profiles\web\node_modules\@xiangyixie\teamlead"
 node "$PKG\bin\watch.js"
 ```
 

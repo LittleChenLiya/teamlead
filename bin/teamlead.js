@@ -12,7 +12,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { AGENT_PRESETS, parseEnvAssignments, resolveAgentPreset } from '../lib/agent-cli.js'
+import { DEFAULT_EXECUTION_PROFILES, EXECUTOR_SPECIALTY_LABELS } from '../lib/agent-profiles.js'
+import { REPLAY_GOALS, createReplayAgent, prepareReplayWorkspace } from '../lib/demo-replay.js'
+import { sendImReport, summarizeRun } from '../lib/im-notify.js'
 import { resolveConfig } from '../lib/index.js'
+import { buildReport } from '../lib/report.js'
+import { createTemplateStore, expandTemplate, formatTemplateDetail, formatTemplateList } from '../lib/templates.js'
 import { TERMINAL_STATUSES } from '../lib/store.js'
 import { hasCustomAgentCommand, preflightWorker } from '../lib/worker-preflight.js'
 // Kept as bin exports for the existing entry-point tests and scripters.
@@ -24,12 +29,17 @@ import { readVersion, runMcp } from './teamlead-mcp.js'
 const USAGE = `用法：teamlead <命令> [参数]
 
   teamlead run "<目标>"        拆解目标、并行执行，最后打印合并报告
-  teamlead demo               跑一个不改文件的只读示例（使用当前 agent 登录）
+  teamlead demo               跑一个只读示例；没有装任何 agent CLI 时自动回放
   teamlead status <runId>      查看一次运行；加 --wait <秒> 等到结束
+  teamlead sessions           总控视图：所有运行的状态、进度和下一步命令
   teamlead list                列出最近的运行
-  teamlead report <runId>      只打印合并报告
+  teamlead report <runId>      只打印合并报告；加 --html <文件> 另存一页 HTML
   teamlead cancel <runId>      取消还在跑的运行
   teamlead resume <runId>      接着跑一次被中断的运行
+  teamlead answer <runId> <答复>  回答运行提出的问题，让它继续
+  teamlead flow [list]         列出可复用的流程模板
+  teamlead flow show <id>      看一个流程模板的骨架和参数
+  teamlead roles               列出内置角色编队
   teamlead mcp                 作为 MCP 服务运行，供 Claude Code / Cursor 调用
   teamlead setup --host codex  注册 MCP 并写入自动调度规则（也支持 claude / all）
   teamlead doctor              检查当前用的是哪个 agent 命令、状态存在哪
@@ -40,6 +50,10 @@ run 的选项：
   --agent-command <命令>  自定义子 agent 命令：从 stdin 读 prompt，把答案写到 stdout；
                       命令里写 {prompt_file} 时改成读 teamlead 写好的临时文件
   --agent-env K=V     给子 agent 多带一个环境变量（可重复，K=V 写在一起）
+  --flow <id>         用流程模板起这次运行（模板的参数用 --set 传）
+  --set name=value    流程模板的一个参数值（可重复）
+  --reviewer          每个子任务完成后，再用独立子进程复核它的交付
+  --im <webhook>      跑完后把结果推到飞书群机器人 webhook
   --cwd <目录>        这次运行的工作目录（默认当前目录）
   --state-dir <目录>  运行状态存哪（默认 ~/.teamlead/state）
   --model <名字>      记录在用量里，不传给命令本身
@@ -49,6 +63,10 @@ run 的选项：
   --wait <秒>         等待上限（默认 3600）
   --no-preflight      跳过启动前的子 agent 连通性检查
   --json              输出运行记录本身，方便脚本处理
+
+demo 的选项：
+  --replay            强制回放：不调用任何模型，播放一次录制好的运行
+  --reviewer          打开独立复核（回放模式默认打开）
 
 说明：子 agent 的输出会写进状态目录；报告正文在运行记录里，也能用 report 单独取。
 标了 quick 的子任务完成后会先打印早期答复，合并报告在结束时打印。
@@ -151,6 +169,16 @@ export function parseArgs(argv) {
     json: false,
     help: false,
     version: false,
+    replay: false,
+    reviewer: false,
+    flow: null,
+    sets: [],
+    im: null,
+    html: null,
+    attention: null,
+    answerText: '',
+    flowAction: null,
+    flowId: null,
   }
   const rest = [...argv]
   while (rest.length > 0) {
@@ -171,6 +199,14 @@ export function parseArgs(argv) {
       options.preflight = false
       continue
     }
+    if (arg === '--replay') {
+      options.replay = true
+      continue
+    }
+    if (arg === '--reviewer') {
+      options.reviewer = true
+      continue
+    }
     if (arg === '--backend') {
       options.backend = valueOf(rest, 0, '--backend')
       rest.shift()
@@ -183,6 +219,31 @@ export function parseArgs(argv) {
     }
     if (arg === '--agent-env') {
       options.agentEnv.push(valueOf(rest, 0, '--agent-env'))
+      rest.shift()
+      continue
+    }
+    if (arg === '--flow') {
+      options.flow = valueOf(rest, 0, '--flow')
+      rest.shift()
+      continue
+    }
+    if (arg === '--set') {
+      options.sets.push(valueOf(rest, 0, '--set'))
+      rest.shift()
+      continue
+    }
+    if (arg === '--im') {
+      options.im = valueOf(rest, 0, '--im')
+      rest.shift()
+      continue
+    }
+    if (arg === '--html') {
+      options.html = valueOf(rest, 0, '--html')
+      rest.shift()
+      continue
+    }
+    if (arg === '--attention') {
+      options.attention = valueOf(rest, 0, '--attention')
       rest.shift()
       continue
     }
@@ -245,6 +306,30 @@ export function parseArgs(argv) {
     if (!options.goal && options.command === 'run') {
       options.goal = arg
       continue
+    }
+    if (options.command === 'answer') {
+      // `answer <runId> <答复>`: the decision is the second positional, so a
+      // command that wanted no text cannot quietly swallow it as a run id.
+      if (!options.runId) {
+        options.runId = arg
+        continue
+      }
+      if (!options.answerText) {
+        options.answerText = arg
+        continue
+      }
+      throw new UsageError(`多出来的参数：${arg}`)
+    }
+    if (options.command === 'flow') {
+      if (!options.flowAction) {
+        options.flowAction = arg
+        continue
+      }
+      if (!options.flowId) {
+        options.flowId = arg
+        continue
+      }
+      throw new UsageError(`多出来的参数：${arg}`)
     }
     if (options.command === 'demo') {
       throw new UsageError('demo 不接受目标参数；直接运行 teamlead demo')
@@ -318,6 +403,191 @@ async function waitForTerminalStreaming(runtime, runId, seconds) {
   return run
 }
 
+/**
+ * Turn repeated `--set name=value` flags into template parameters.
+ *
+ * A duplicate name is refused instead of letting the last one win, for the same
+ * reason `--agent-env` does: a value silently replacing another is invisible in
+ * the output and produces a goal about the wrong thing.
+ */
+function parseSets(assignments = []) {
+  const values = {}
+  const seen = new Set()
+  for (const assignment of assignments) {
+    const text = String(assignment ?? '')
+    const index = text.indexOf('=')
+    if (index <= 0) throw new UsageError(`--set 需要 name=value 形式，收到 "${text}"`)
+    const name = text.slice(0, index).trim()
+    const value = text.slice(index + 1)
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new UsageError(`--set 的参数名不合法：${name}`)
+    if (seen.has(name)) throw new UsageError(`--set 重复给了参数 ${name}`)
+    seen.add(name)
+    values[name] = value
+  }
+  return values
+}
+
+/** Expand a workflow template into the goal a run starts with. */
+async function expandFlow(flowId, sets, stateDir) {
+  const store = createTemplateStore(stateDir, { warn: message => process.stderr.write(`[teamlead] ${message}\n`) })
+  const template = await store.get(flowId)
+  if (!template) {
+    const available = (await store.list()).templates.map(item => item.id)
+    throw new UsageError(`没有流程模板 ${flowId}；可用：${available.join(', ') || '（无）'}`)
+  }
+  try {
+    return expandTemplate(template, sets)
+  } catch (error) {
+    const missing = Array.isArray(error?.parameters) ? error.parameters : []
+    const hint = missing.length > 0 ? `（缺 ${missing.map(name => `--set ${name}=…`).join(' ')}）` : ''
+    throw new UsageError(`流程模板 ${flowId} 展开失败：${error.message}${hint}`)
+  }
+}
+
+/** Print the built-in role roster: the same catalogue the host console shows. */
+function printRoles() {
+  const lines = ['内置角色编队：']
+  for (const profile of DEFAULT_EXECUTION_PROFILES) {
+    const specialty = EXECUTOR_SPECIALTY_LABELS[profile.specialty] ?? profile.specialty
+    lines.push(`- ${profile.name}（${profile.role} / ${specialty}）：${profile.description}`)
+  }
+  lines.push(
+    '',
+    '角色是宿主控制台里指派给子任务的身份，各自带一套工具与权限；',
+    'CLI 里对应的是 `--reviewer`：每个子任务完成后，用独立的子进程复核交付。',
+  )
+  process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+/** Print the template library, or one template's skeleton. */
+async function printFlows(action, flowId, stateDir) {
+  const store = createTemplateStore(stateDir, { warn: message => process.stderr.write(`[teamlead] ${message}\n`) })
+  if (action === 'show') {
+    if (!flowId) throw new UsageError('flow show 需要模板 id')
+    const template = await store.get(flowId)
+    if (!template) throw new UsageError(`没有流程模板 ${flowId}`)
+    process.stdout.write(`${formatTemplateDetail(template)}\n`)
+    return
+  }
+  if (action !== 'list') throw new UsageError(`未知的 flow 动作 ${action}；用 list 或 show`)
+  process.stdout.write(`${formatTemplateList(await store.list())}\n`)
+}
+
+/** The next command a person can run for one session, or a dash. */
+function nextStepOf(run, { openAttention, openQuestions, firstAttentionId = null }) {
+  if (openAttention > 0) {
+    const which = firstAttentionId ? ` --attention ${firstAttentionId}` : ''
+    return `teamlead answer ${run.id} "<答复>"${which}`
+  }
+  if (run.status === 'interrupted') return `teamlead resume ${run.id}`
+  if (openQuestions > 0) return `teamlead status ${run.id}   # 规划在等补充信息`
+  if (['queued', 'planning', 'running', 'aggregating'].includes(run.status)) {
+    return `teamlead status ${run.id} --wait 600`
+  }
+  return '—'
+}
+
+/** One derived row per run, shared by the text table and `--json`. */
+function sessionRows(runs, now = Date.now()) {
+  return runs.map(run => {
+    const subtasks = Array.isArray(run.subtasks) ? run.subtasks : []
+    const done = subtasks.filter(item => item.status === 'completed' || item.status === 'verified').length
+    const open = (Array.isArray(run.attention?.items) ? run.attention.items : [])
+      .filter((item, index) => item && !item.answer
+        && !(item.source === 'planner' && subtasks.length > 0))
+      .map((item, index) => item.id ?? `q${index + 1}`)
+    const openQuestions = (Array.isArray(run.plan?.needsInput) ? run.plan.needsInput : [])
+      .filter(item => item && !item.resolvedAt && !item.dismissedAt).length
+    const at = Date.parse(run.updatedAt ?? run.finishedAt ?? run.startedAt ?? run.createdAt ?? '')
+    return {
+      id: run.id,
+      status: run.status,
+      goal: String(run.goal ?? '').replace(/\s+/g, ' ').trim(),
+      done,
+      total: subtasks.length,
+      openAttention: open.length,
+      openQuestions,
+      firstAttentionId: open[0] ?? null,
+      cwd: run.cwd ?? run.workspace?.base ?? null,
+      ageSeconds: Number.isFinite(at) ? Math.max(0, Math.round((now - at) / 1000)) : null,
+      next: nextStepOf(run, { openAttention: open.length, openQuestions, firstAttentionId: open[0] ?? null }),
+    }
+  })
+}
+
+function ageOf(seconds) {
+  if (seconds === null) return '-'
+  if (seconds < 60) return `${seconds}s`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`
+  return `${Math.floor(seconds / 86400)}d`
+}
+
+/**
+ * The session control view: what is running, what is waiting on you, what can be
+ * resumed, and the next command for each one.
+ *
+ * This is the terminal counterpart of the host board. The board can start and
+ * answer runs because it sits inside a session that can; the terminal entry
+ * points at the same run files and hands back the command to run, instead of
+ * pretending to switch a conversation it does not own.
+ */
+function printSessions(rows, stateDir, { json = false } = {}) {
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ stateDir, sessions: rows }, null, 2)}\n`)
+    return
+  }
+  if (rows.length === 0) {
+    process.stdout.write(`还没有运行记录（状态目录 ${stateDir}）。\n`)
+    return
+  }
+  const waiting = rows.filter(row => row.openAttention > 0 || row.status === 'interrupted' || row.openQuestions > 0)
+  const active = rows.filter(row => ['queued', 'planning', 'running', 'aggregating'].includes(row.status)
+    && !waiting.includes(row))
+  const finished = rows.filter(row => !waiting.includes(row) && !active.includes(row))
+  const line = row => {
+    const progress = row.total > 0 ? `${row.done}/${row.total}` : '-'
+    const goal = row.goal.length > 34 ? `${row.goal.slice(0, 33)}…` : row.goal
+    return `  ${row.status.padEnd(12)} ${progress.padEnd(6)} ${ageOf(row.ageSeconds).padEnd(5)} `
+      + `${row.id.padEnd(22)} ${goal}`
+  }
+  const section = (title, list) => {
+    if (list.length === 0) return
+    process.stdout.write(`\n${title}（${list.length}）\n`)
+    for (const row of list) {
+      process.stdout.write(`${line(row)}\n`)
+      if (row.next !== '—') process.stdout.write(`      → ${row.next}\n`)
+    }
+  }
+  process.stdout.write(`状态目录 ${stateDir} · ${rows.length} 条运行\n`)
+  section('等你处理', waiting)
+  section('正在跑', active)
+  section('已结束', finished)
+  process.stdout.write('\n看板：宿主里打开 Board 看实时卡片；终端里用 `teamlead sessions` 看同一批 run。\n')
+}
+
+/** Write one run as a self-contained HTML page. */
+async function writeHtmlReport(record, target, log) {
+  const file = path.resolve(target)
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, buildReport([record], { title: `teamlead run ${record.id}` }), 'utf8')
+  log(`HTML 报告：${file}`)
+  return file
+}
+
+/** Push the finished run to an IM bot, without letting a delivery failure fail the run. */
+async function pushIm(options, run, report) {
+  if (!options.im) return
+  const artifacts = (Array.isArray(run?.subtasks) ? run.subtasks : [])
+    .flatMap(subtask => (Array.isArray(subtask.deliverables) ? subtask.deliverables : []))
+    .filter(item => item?.status === 'verified' && item.path)
+    .map(item => item.path)
+  const text = summarizeRun(run, { report, artifacts })
+  const result = await sendImReport({ webhook: options.im, text })
+  if (result.ok) process.stderr.write('[teamlead] 已推送到 IM\n')
+  else process.stderr.write(`[teamlead] IM 推送未成功：${result.error}（运行结果不受影响）\n`)
+}
+
 async function main(argv) {
   // The MCP server owns stdin and has its own flag set, so it never goes
   // through the parser that expects a goal or a run id.
@@ -345,18 +615,47 @@ async function main(argv) {
     await showStarTipOnce(process.env, options, code)
     return code
   }
-  const commands = new Set(['run', 'demo', 'status', 'resume', 'list', 'report', 'cancel'])
+  const commands = new Set([
+    'run', 'demo', 'status', 'resume', 'list', 'sessions', 'report', 'cancel', 'answer', 'flow', 'roles',
+  ])
   if (!commands.has(options.command)) throw new UsageError(`未知命令 ${options.command}`)
   if (options.command === 'demo' && options.goal !== DEMO_GOALS.zh && options.goal !== DEMO_GOALS.en) {
     throw new UsageError('demo 不接受目标参数；直接运行 teamlead demo')
   }
-  // Validate required arguments before spending a model call on preflight or
-  // creating state for a command that cannot run.
-  if (options.command === 'run' && !options.goal.trim()) {
+  const stateDir = resolveStandaloneStateDir(options.stateDir)
+  const log = message => process.stderr.write(`[teamlead] ${message}\n`)
+
+  // The library views read files and the state directory only, so they never
+  // touch a backend or create a run.
+  if (options.command === 'roles') {
+    printRoles()
+    return 0
+  }
+  if (options.command === 'flow') {
+    await printFlows(options.flowAction ?? 'list', options.flowId, stateDir)
+    return 0
+  }
+
+  if (options.replay && options.command !== 'demo') {
+    throw new UsageError('--replay 只用于 demo：它播放一次录制好的演示，不调用模型')
+  }
+  if (options.command === 'run' && !options.goal.trim() && !options.flow) {
     throw new UsageError('run 需要目标，例如：teamlead run "把 README 翻译成英文"')
   }
   if (['status', 'resume', 'report', 'cancel'].includes(options.command) && !options.runId) {
     throw new UsageError(`${options.command} 需要 runId`)
+  }
+  if (options.command === 'answer') {
+    if (!options.runId) throw new UsageError('answer 需要 runId 和答复')
+    if (!options.answerText.trim()) {
+      throw new UsageError('answer 需要答复内容，例如：teamlead answer <runId> "用方案 A"')
+    }
+  }
+  if (options.im && !['run', 'demo', 'report'].includes(options.command)) {
+    throw new UsageError('--im 只用于 run / demo / report')
+  }
+  if (options.html && !['run', 'demo', 'report'].includes(options.command)) {
+    throw new UsageError('--html 只用于 run / demo / report')
   }
 
   let agentEnv = {}
@@ -365,33 +664,74 @@ async function main(argv) {
   } catch (error) {
     throw new UsageError(error.message)
   }
+  let sets = {}
+  try {
+    sets = parseSets(options.sets)
+  } catch (error) {
+    throw new UsageError(error.message)
+  }
+  if (Object.keys(sets).length > 0 && !options.flow) {
+    throw new UsageError('--set 是 --flow 的参数，单独使用没有效果')
+  }
 
   const env = { ...process.env, ...agentEnv }
+
+  let goal = options.goal
+  if (options.command === 'run' && options.flow) {
+    const expanded = await expandFlow(options.flow, sets, stateDir)
+    goal = expanded.goal
+    log(`流程 ${expanded.templateId}（${expanded.title}）展开成 ${expanded.goal.length} 字的目标`)
+  }
+
+  // `demo` has to work on a machine with no agent CLI installed; that is what it
+  // is for. A failed preflight falls back to the recorded replay instead of
+  // exiting, and says so before printing anything that could look live.
+  let replay = options.command === 'demo' && options.replay === true
+  const needsBackend = ['run', 'demo', 'resume'].includes(options.command) && !replay
   // A custom command is written by hand and its failure text is unreadable, so
   // it is probed only by the run itself; a named backend is what has a login to
   // check and a gateway that can be closed.
-  if ((options.command === 'run' || options.command === 'demo' || options.command === 'resume')
-    && options.preflight && !hasCustomAgentCommand({
-      backend: options.backend,
-      agentCommand: options.agentCommand,
-      env,
-    })) {
+  if (needsBackend && options.preflight && !hasCustomAgentCommand({
+    backend: options.backend,
+    agentCommand: options.agentCommand,
+    env,
+  })) {
     const verdict = await preflightWorker({
       backend: options.backend,
       env,
       cwd: path.resolve(options.cwd ?? process.cwd()),
-      log: message => process.stderr.write(`[teamlead] ${message}\n`),
+      log,
     })
     if (verdict.ok === false) {
-      process.stderr.write(`[teamlead] 子 agent 预检失败：${verdict.reason}\n`)
-      process.stderr.write(`[teamlead] ${verdict.hint}\n`)
-      process.stderr.write('[teamlead] 修好后重试；不想检查就加 --no-preflight。\n')
-      return 1
+      if (options.command === 'demo') {
+        replay = true
+        log(`子 agent 预检失败（${verdict.reason}），改用回放模式。`)
+        process.stderr.write('[teamlead] 回放不调用模型、不联网，播放一次录制好的运行；装好 claude / codex 后重跑就是真实运行。\n')
+      } else {
+        process.stderr.write(`[teamlead] 子 agent 预检失败：${verdict.reason}\n`)
+        process.stderr.write(`[teamlead] ${verdict.hint}\n`)
+        process.stderr.write('[teamlead] 修好后重试；不想检查就加 --no-preflight。\n')
+        return 1
+      }
     }
-    if (verdict.ok === null) {
+    if (verdict.ok === null && !replay) {
       process.stderr.write(`[teamlead] 预检没有得到明确结果（${verdict.diagnostic}），继续尝试。\n`)
     }
   }
+
+  const lang = demoLanguage(process.env)
+  let runCwd = options.cwd ? path.resolve(options.cwd) : process.cwd()
+  let replayAgent = null
+  if (replay) {
+    // A demo must not write into the checkout it is describing, so the replay
+    // gets a scratch workspace under the state directory unless --cwd says
+    // otherwise.
+    runCwd = options.cwd ? path.resolve(options.cwd) : await prepareReplayWorkspace(stateDir)
+    goal = REPLAY_GOALS[lang] ?? REPLAY_GOALS.zh
+    replayAgent = createReplayAgent({ cwd: runCwd, lang, log })
+    log(`演示目录：${runCwd}`)
+  }
+  const reviewer = replay || options.reviewer === true
 
   const runtime = await createStandaloneRuntime({
     config: resolveConfig({
@@ -402,19 +742,25 @@ async function main(argv) {
       ...(options.plannerIdleTimeoutSeconds !== null
         ? { plannerIdleTimeoutSeconds: options.plannerIdleTimeoutSeconds }
         : {}),
+      // The CLI has no host presets, so its reviewer is a fresh child of the same
+      // backend. That is opt-in (`--reviewer`) instead of a host-style
+      // restriction, and the run record keeps the reviewer's own evidence.
+      ...(reviewer ? { reviewerEnabled: true, reviewerAllowSameBackend: true } : {}),
     }),
     stateDir: options.stateDir ?? undefined,
-    cwd: options.cwd ?? process.cwd(),
+    cwd: runCwd,
     backend: options.backend ?? undefined,
     commandLine: options.agentCommand ?? undefined,
     model: options.model ?? undefined,
     env,
-    log: message => process.stderr.write(`[teamlead] ${message}\n`),
+    log,
+    ...(replayAgent ? { agent: replayAgent } : {}),
   }).init()
 
   if (options.command === 'run' || options.command === 'demo') {
-    const started = await runtime.start(options.goal, {
+    const started = await runtime.start(goal, {
       ...(options.maxSubtasks ? { overrides: { maxSubtasks: options.maxSubtasks } } : {}),
+      ...(replay ? { origin: { kind: 'replay' } } : {}),
     })
     process.stderr.write(`[teamlead] 已开始 ${started.id}\n`)
     // JSON output is parsed by scripts, so the early answers must not join it.
@@ -422,6 +768,9 @@ async function main(argv) {
       ? await waitForTerminal(runtime, started.id, options.waitSeconds)
       : await waitForTerminalStreaming(runtime, started.id, options.waitSeconds)
     const code = await printRun(runtime, run, options)
+    const record = (options.html || options.im) ? await runtime.store.read(run.id) : null
+    if (record && options.html) await writeHtmlReport(record, options.html, log)
+    if (record) await pushIm(options, record, await runtime.report(run.id))
     await showStarTipOnce(env, options, code)
     return code
   }
@@ -436,6 +785,28 @@ async function main(argv) {
     process.stderr.write(`[teamlead] 已接手 ${resumed.id}\n`)
     const run = await waitForTerminal(runtime, resumed.id, options.waitSeconds)
     return printRun(runtime, run, options)
+  }
+
+  if (options.command === 'answer') {
+    let result
+    try {
+      result = await runtime.answer(options.runId, options.attention ?? undefined, options.answerText)
+    } catch (error) {
+      // "this run has three open questions" and "that one was already answered"
+      // are answers to a mistyped command, not crashes; they get the usage path.
+      throw new UsageError(error?.message ?? String(error))
+    }
+    process.stderr.write(`[teamlead] 已回答 ${result.attentionId}（${result.run.id}）\n`)
+    if (result.reason) log(result.reason)
+    const run = result.resumed
+      ? await waitForTerminal(runtime, options.runId, options.waitSeconds)
+      : result.run
+    return printRun(runtime, run, options)
+  }
+
+  if (options.command === 'sessions') {
+    printSessions(sessionRows(await runtime.list()), stateDir, { json: options.json })
+    return 0
   }
 
   if (options.command === 'list') {
@@ -455,6 +826,9 @@ async function main(argv) {
   if (options.command === 'report') {
     const text = await runtime.report(options.runId)
     process.stdout.write(text ? `${text}\n` : '这次运行还没有报告。\n')
+    const record = (options.html || options.im) ? await runtime.store.read(options.runId) : null
+    if (record && options.html) await writeHtmlReport(record, options.html, log)
+    if (record) await pushIm(options, record, text)
     return text ? 0 : 1
   }
 

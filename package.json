@@ -137,6 +137,8 @@
     "lib/worker-preflight.js",
     "lib/setup.js",
     "lib/standalone.js",
+    "lib/demo-replay.js",
+    "lib/im-notify.js",
     "lib/mcp-server.js",
     "bin/teamlead.js",
     "bin/teamlead-mcp.js",

@@ -65,9 +65,21 @@ const result = isPlanner
       ? (process.env.FAKE_REPORT_SHORT === '1' ? '太短，不能代替文件。' : longReport)
       : '合并结果：子任务已经执行。'
 
+// A worker or the aggregator can end its reply with one fenced block to ask for
+// a decision. The aggregator's question stays answerable after the run settles,
+// which is what the CLI `answer` command is tested against.
+const withAttention = process.env.FAKE_ATTENTION === '1' && !isPlanner
+  ? `\n\n\`\`\`attention\n${JSON.stringify({
+    question: '用哪个方案继续？',
+    options: ['方案 A', '方案 B'],
+    reason: '两个方案都会改动同一批文件，只能选一个。',
+  })}\n\`\`\``
+  : ''
+const reply = `${result}${withAttention}`
+
 process.stdout.write(JSON.stringify({
   type: 'result',
   is_error: false,
-  result,
+  result: reply,
   usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 },
 }))
