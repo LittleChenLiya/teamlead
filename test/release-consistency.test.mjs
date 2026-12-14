@@ -84,12 +84,20 @@ test('a v tag that does not name the package version fails', async () => {
 
 test('no tag skips the tag check instead of failing', async () => {
   const root = await checkout({ version: '1.2.3' })
-  for (const refName of [undefined, '', 'main']) {
-    const result = await checkRelease({ root, refName })
-    assert.equal(result.ok, true, `GITHUB_REF_NAME=${refName} must not fail the gate`)
-    assert.equal(result.tagChecked, false)
-  }
-  assert.equal((await checkRelease({ root, refName: undefined })).refName, null)
+  // `undefined` means "read GITHUB_REF_NAME", so this test never passes it:
+  // on a pull_request run GitHub sets it to `<number>/merge`, not to a tag.
+  const branch = await checkRelease({ root, refName: 'main' })
+  assert.equal(branch.ok, true)
+  assert.equal(branch.tagChecked, false)
+
+  const absent = await checkRelease({ root, refName: null })
+  assert.equal(absent.ok, true)
+  assert.equal(absent.tagChecked, false)
+  assert.equal(absent.refName, null)
+
+  const empty = await checkRelease({ root, refName: '' })
+  assert.equal(empty.ok, true)
+  assert.equal(empty.tagChecked, false)
 })
 
 test('a lagging changelog or plugin index only warns', async () => {

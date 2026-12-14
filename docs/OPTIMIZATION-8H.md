@@ -101,6 +101,8 @@ check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the
 
 基线是 1565 个用例，本轮新增 6 个，1571 全过，0 失败。
 
+PR CI 第一次跑红了，四个 job 同一个用例：`no tag skips the tag check` 显式传了 `refName: undefined`，而 JavaScript 的默认参数会在 `undefined` 时回落到 `process.env.GITHUB_REF_NAME`——GitHub 在 `pull_request` 事件里把它设成 `23/merge`，于是「无 tag」用例拿到了一个分支名。本地没设这个变量，所以没暴露。改法是这个用例只传 `null`、`''`、`'main'`，不再传 `undefined`，并在本地用 `GITHUB_REF_NAME=23/merge node --test test/release-consistency.test.mjs` 复现后确认 6/6 通过。
+
 单独跑发布链路的检查：
 
 ```
@@ -127,7 +129,7 @@ check-release: 1 version mismatch(es)
 
 1. tag 推送路径不跑 `npm test` / `check-pack`，只有版本校验。理由是本轮要求如此，且 tag 由通过 PR CI 的 main 切出；如果希望 tag 上也跑一遍，在 `verify-release` 里把这两个 step 的 `if` 去掉即可，代价是每次发布多一两分钟。
 2. `CHANGELOG.md` 最新标题是 `0.28.1`，`plugin-index.json` 最新条目是 `0.27.15`，而 `package.json` 是 `0.28.9`。这两处是既有漂移，本轮按约定只告警，没有修改内容。
-3. 本轮 PR 的 CI 只会跑 `test.yml`（push 到分支不触发），`publish-mcp.yml` 的新逻辑不会被 PR 验证：`workflow_dispatch` 要合并到默认分支后才出现在页面上，`push tags v*` 只能等真实 tag。真实发布路径本轮没有演练过。
+3. 本轮 PR 的 CI 只覆盖 `test.yml`（`pull_request` 事件触发），不覆盖 `publish-mcp.yml`：`workflow_dispatch` 要合并到默认分支后才出现在页面上，`push tags v*` 只能等真实 tag。真实发布路径本轮没有演练过。
 4. dry-run 里 `npm test` 依赖 GitHub 托管的 Node 22；本机验证用的是 22.23.4，与 CI 的 22.x 同一条线，但没有在 GitHub runner 上实跑过。
 
 ## 下一轮候选
