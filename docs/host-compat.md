@@ -1,8 +1,11 @@
 # 宿主兼容点清单
 
-插件声明的宿主范围是 `package.json` 里的 `engines.dsh`：`>=0.2.2-rc.1 <0.3.0-0`。
+插件声明的宿主范围是 `package.json` 里的 `engines.dsh`：`>=0.2.2-rc.1 <0.4.0-0`。
 rc.1 与 rc.3 的子 agent 接口形状不同，插件不按版本号分支，而是按"读到什么形状就用什么"
-的方式兼容。下面每一行都是下次宿主升级时要逐条核对的点。
+的方式兼容。0.3.0 的宿主升级说明只退役了 CUA bundle；本插件用到的
+`SubagentStartRequest` 字段与 `tools`、`subagents`、`agentPresets` 等服务在 0.3.0-rc.2
+里仍在，因此上限放到 `<0.4.0-0`。真实 0.3.0 宿主上的完整 run 还没跑过，
+下面每一行仍是升级后要逐条核对的点。
 
 ## 1. 启动请求（startActivation）
 
