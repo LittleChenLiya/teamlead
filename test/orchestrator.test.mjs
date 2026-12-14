@@ -3673,7 +3673,11 @@ test('a harvest that reports no changes cannot release a checkout holding the de
   // A file the user cannot find in the target directory is not a completion.
   assert.equal(finished.status, 'partial')
   assert.match(finished.error, /not merged/)
-  assert.ok((finished.attention?.items ?? []).some(item => item.source === 'workspace-merge'))
+  const card = (finished.attention?.items ?? []).find(item => item.source === 'workspace-merge')
+  assert.ok(card, 'the kept artifacts must reach the attention inbox')
+  // The branch may already be in HEAD, so merging it is not the remedy.
+  assert.match(card.question, /copy .*out of the kept worktree/)
+  assert.match(card.question, /git add -f/)
 })
 
 test('a worker that commits its own ignored artifact reaches the main checkout', async () => {
