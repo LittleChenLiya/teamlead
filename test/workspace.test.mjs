@@ -752,26 +752,23 @@ test('a declared credential file is not force-added', async () => {
 })
 
 test('a large ignored tree does not overflow the merge guard', async () => {
-  // 43k long names under an ignored directory produced ~8.7 MB from
-  // `git status --ignored -uall`, which overflowed the shared 8 MiB buffer:
-  // every merge became an empty "skipped". `--ignored=matching` reports the
-  // directory once.
+  // `git status --ignored -uall` printed one line per generated file: 43k long
+  // names produced 9,065,400 bytes, past the 8 MiB cap, and every merge became
+  // an empty "skipped". `--ignored=matching` reports the directory once.
+  //
+  // The cap is shrunk instead of building that 8.7 MB tree. The overflow is
+  // about bytes, not file count, and the real fixture ran long enough on
+  // Windows to hit the CI job's 10-minute limit — a test that makes the
+  // required check flaky is worse than one with a smaller cap.
   const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
   try {
     await fsp.mkdir(path.join(repo, 'dist'), { recursive: true })
     const long = 'n'.repeat(185)
-    let batch = []
-    for (let index = 0; index < 43000; index++) {
-      const name = `${long}-${String(index).padStart(5, '0')}.js`
-      batch.push(fsp.writeFile(path.join(repo, 'dist', name), ''))
-      if (batch.length === 1000) {
-        await Promise.all(batch)
-        batch = []
-      }
-    }
-    await Promise.all(batch)
+    await Promise.all(Array.from({ length: 300 }, (_, index) => fsp.writeFile(
+      path.join(repo, 'dist', `${long}-${String(index).padStart(5, '0')}.js`), '',
+    )))
 
-    const manager = managerFor(repo)
+    const manager = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve(), maxBuffer: 12 * 1024 })
     const work = await manager.prepare({ runId: 'run-big-ignored', index: 1 })
     await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
     await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), 'artifact\n', 'utf8')
