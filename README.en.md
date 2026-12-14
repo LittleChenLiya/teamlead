@@ -8,6 +8,8 @@ The same engine ships as the `teamlead` CLI, an MCP server and a DeepSeek Harnes
 
 [![npm](https://img.shields.io/npm/v/@xiangyixie/teamlead.svg)](https://www.npmjs.com/package/@xiangyixie/teamlead) [![MCP Registry](https://img.shields.io/badge/MCP-Registry-2f81f7)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.LittleChenLiya/teamlead) [![Glama score](https://glama.ai/mcp/servers/LittleChenLiya/teamlead/badges/score.svg)](https://glama.ai/mcp/servers/LittleChenLiya/teamlead) [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
+Listed in [awesome-mcp-servers](https://github.com/Sagargupta16/awesome-mcp-servers), [Awesome-MCP-ZH](https://github.com/yzfly/Awesome-MCP-ZH), [awesome-mcp-list](https://github.com/MobinX/awesome-mcp-list) and [awesome-agent-orchestrators](https://github.com/andyrewlee/awesome-agent-orchestrators).
+
 ```bash
 # First run: a read-only repo tour; uses your existing Claude/Codex login
 npx -y @xiangyixie/teamlead demo
