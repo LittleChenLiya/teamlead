@@ -572,6 +572,7 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 - PR：#29（未合并，等复审）
 - 开始：2026-12-15T04:57:07+08:00
 - 结束：2026-12-15T05:12:00+08:00（代码与文档）；rebase 到 `d4c817a` 与复跑：2026-12-15T05:41:33+08:00
+- 红队复审：2026-12-15T06:04:30+08:00（无阻断、可合并，三处修改见「红队审查」）
 
 ### 起点问题
 
@@ -592,13 +593,15 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 
 只动 `lib/workspace.js`、`lib/orchestrator.js`（文案）、`test/workspace.test.mjs`、`test/orchestrator.test.mjs` 与本文件；未动 `index.js`、依赖、版本号。三组改动各一个提交，可单独 revert：
 
-**N1 缓冲（`d06d43a`）**
+**N1 缓冲（`2d1eaea`）**
 
 - `mergeAll` 的 `readStatus` 改 `git status --porcelain -z -unormal`：整目录未跟踪时只报一条。
 - 同函数的 `readIgnored` 同步改 `--ignored=matching -unormal`。`--ignored=matching` 只折叠被忽略目录，`-uall` 仍让未跟踪目录逐文件展开，是本轮用例在旧实现上暴露的第二个溢出点。
 - 重叠判定改为「状态条目按路径段前缀匹配 + 目标路径 `lstat` 存在才成立」：`generated/keep.txt` 本地存在才挡，`generated/fresh.txt` 只是分支新增则放行；未跟踪路径与既有被忽略路径共用同一段前缀逻辑（`ignoredPath` 改名 `underEntry`）。
+- **本修法只折叠子目录，根级平铺的超大目录仍受 8 MiB 限制**：红队复审实测把 52,000 个 160 字符名文件平铺在仓库根目录时，`git status -z -unormal` 仍输出 9,048,000 字节，`mergeAll` 全部 `skipped`。`-unormal` 折叠的是「整个未跟踪目录」，根目录本身不会被折叠，逐文件列出与文件数成正比。这类场景只能靠 `.gitignore` 或把文件收进子目录解决。
+- 因此 `readStatus`（以及同样读未跟踪路径的 `readIgnored`）在撞上限时给出可操作提示：写明输出上限是多少、为什么会被撞（只折叠子目录）、两条出路（给生成目录加 `.gitignore` 规则，或把这些文件移进子目录后 resume），不再只报 `maxBuffer`。
 
-**N2 分支里的凭据（`2ec5194`）**
+**N2 分支里的凭据（`79da210`）**
 
 - `mergeAll` 在算出分支 diff 后，对凭据 basename 追加一次 `git ls-tree HEAD -- <path>`：HEAD 里没有的才算「新带进主 checkout 的凭据」，命中即返回新状态 `blocked-credentials`，不合并、不释放分支与 worktree，`files` 点名命中路径。
 - 只挡新增，不挡删除/修改：`.env` 已经 tracked 时其内容本来就在仓库里，挡住删除会连带挡住清理。
@@ -606,22 +609,23 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 - `describeWorkspace` 为 `blocked-credentials` 单独成段：中文写明「合并会把密钥带进主 checkout」，给 `git rm --cached` 的收尾命令，不再给会直接带进密钥的 `Finish with: git merge`。
 - `mergeAttention` 把这类行从普通合并指引里摘出去（不再生成 `merge --no-ff <branch>`），加一段中文说明与移除命令，`reason` 改说「分支提交了凭据文件，合并会把密钥带进目标目录」。
 
-**N3 白名单例外（`43c0733`）**
+**N3 白名单例外（`1d18cdb`）**
 
-- 新增 `PUBLIC_SECRET_NAMES`：`/^\.env\.(?:example|sample|template|dist)$/i`、`/^id_rsa\.pub$/i`，先于 `SECRET_BASENAMES` 判定；`.env.production`、`.env.example.local`、`id_rsa` 仍拦截。
+- 新增 `PUBLIC_SECRET_NAMES`：`/^\.env(\..+)?\.(?:example|sample|template|dist)$/i`、`/^id_rsa\.pub$/i`，先于 `SECRET_BASENAMES` 判定。前一段允许逐环境模板（`.env.development.example`、`.env.local.template`），后缀仍必须是 `example`/`sample`/`template`/`dist`，所以 `.env.example.local` 这类「模板名再挂本地后缀」的写法继续拦截，`.env.production`、`id_rsa` 也不变。
 - 抽出 `isSecretBasename()` / `secretPaths()` 两个纯函数，三处调用点统一。
 
 ### 测试
 
-新增 5 个用例（`test/workspace.test.mjs` 4 个，`test/orchestrator.test.mjs` 1 个），rebase 前 1613 → 1618，rebase 到 `d4c817a` 后 1620 → 1625：
+新增 6 个用例（`test/workspace.test.mjs` 5 个，`test/orchestrator.test.mjs` 1 个），rebase 到 `d4c817a` 后 1620 → 1626（前 5 条在 rebase 前是 1613 → 1618，第 6 条是红队复审后补的）：
 
 - `a large untracked tree does not overflow the merge guard`：无 `.gitignore` 的仓库里 300 个 160 字符名未跟踪文件放进 `node_modules/`，`maxBuffer` 缩到 12 KiB（旧实现的 status 输出约 56 KB），`mergeAll` 仍 `merged`，主 checkout 拿到 worker 的改动。文件名长度压到 160 是为了不撞 Windows 路径上限；溢出是字节问题，缩小缓冲同样能证明。
 - `an untracked directory only blocks the paths that really exist`：主 checkout 有未跟踪 `generated/keep.txt`，worker A 分支改同路径（内容不同）→ `skipped`、本地字节不变；worker B 分支只新增 `generated/fresh.txt` → `merged`。这一条是给前缀匹配兜「误判」的：改前改后都应通过，改坏成「整目录拦截」会失败。
 - `a worker commit holding a credential file is refused instead of merged`：worker 自己提交 `.env` + `report.txt` → harvest 为 `committed` 且 detail 说「were committed by the worker」；`mergeAll` 返回 `blocked-credentials`、`files: ['.env']`、主 checkout 里 `.env` 与 `report.txt` 都没落地、分支与 worktree 仍在。
 - `credential templates are committed while the real files stay out`：声明 `.env.example`、`.env.sample`、`.env.template`、`id_rsa.pub` 时四个都进提交，`.env.production` 与 `id_rsa` 仍被剔除。
+- `a per-environment env template is allowed while a local override is not`（红队复审后补）：`.env.development.example` 进提交，`.env.example.local` 仍被剔除并在 detail 里点名。
 - `a branch that commits credentials is refused, and the inbox says why`（orchestrator）：run 落 `partial`，收件箱 `workspace-merge` 项含「合并会把密钥带进主 checkout」与 `git -C "<worktree>" rm --cached .env`，且**不含**会直接带进密钥的 `merge --no-ff <branch>`；`reason` 说凭据。
 
-对旧实现的失败验证：把 `lib/` 还原到 7ec5438 后跑这 5 条，4 条失败（N1 缓冲、N2 两条、N3 一条）。剩下 1 条（`only blocks the paths`）在旧实现上也通过，它防的是新逻辑「整目录拦截」的误判，不是旧缺陷的回归。
+对旧实现的失败验证：把 `lib/` 还原到 7ec5438 后跑这 6 条，5 条失败（N1 缓冲、N2 两条、N3 两条）。剩下 1 条（`only blocks the paths`）在旧实现上也通过，它防的是新逻辑「整目录拦截」的误判，不是旧缺陷的回归。
 
 PR CI 在 rebase 前的 head 上第一次跑时，两个 windows job 都失败在同一条 N2 用例的收尾断言：`git worktree list` 在 Windows 上用正斜杠和自己的大小写打印路径，按路径子串判断不成立（ubuntu 通过）。改为断言 `branch refs/heads/<branch>` 与目录存在后，两个平台都与路径形式无关。
 
@@ -632,38 +636,46 @@ PR CI 在 rebase 前的 head 上第一次跑时，两个 windows job 都失败�
 ```
 $ npm run check
 > node --test --test-concurrency=2 "test/*.test.mjs"
-# tests 1625
-# pass 1625
+# tests 1626
+# pass 1626
 # fail 0
-# duration_ms 153851.826538
+# duration_ms 163208.10086
 
 > node scripts/check-pack.mjs
 check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the entry points are shipped
 退出码 0
 ```
 
-数目与预期一致：`d4c817a` 基线 1620（#28 的 +7），本轮 +5 = 1625；rebase 前那次是 1618（基线 1613），两次不同只因基线不同。新增用例耗时：workspace 文件 44 条合计约 12s，未引入 Windows 超时风险（fixture 300 个小文件 + 注入 `maxBuffer`，不做 42k 文件）。
+数目与预期一致：`d4c817a` 基线 1620（#28 的 +7），本轮 +6 = 1626。新增用例耗时：workspace 文件 45 条合计约 12s，未引入 Windows 超时风险（fixture 300 个小文件 + 注入 `maxBuffer`，不做 42k 文件）。
 
-PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22/24)`、`test (windows-latest, 22/24)`。rebase 前的 head 4/4 全绿；rebase 后 head 的结果见 PR #29 的 checks。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
+环境抖动：本轮共跑 4 次全量（1 次 `npm run check` + 1 次 `node --test` + 1 次 `npm run check` + 1 次 workspace 单文件），其中 1 次出现 1 条失败且未留日志（该次只看了 tail），随后 `node --test` 与 `npm run check` 各 1626/1626 全绿，workspace 单文件 45/45。第 5 轮记录里也出现过同类的 sync 临时目录 `EAGAIN` 抖动，与本次改动无交集。
+
+PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22/24)`、`test (windows-latest, 22/24)`。合并前最终 head 的 4/4 结果见 PR #29 的 checks。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
 
 ### 兼容影响
 
-1. **示例文件开始真的进仓库**：`.env.example`、`.env.sample`、`.env.template`、`.env.dist`、`id_rsa.pub` 不再被 force-add 与 harvest 剔除，既有的「声明了也拿不到」行为消失；仓库会多出这些 tracked 文件。
+1. **示例文件开始真的进仓库**：`.env.example`、`.env.development.example` 这类逐环境模板，以及 `.env.sample`、`.env.template`、`.env.dist`、`id_rsa.pub` 不再被 force-add 与 harvest 剔除，既有的「声明了也拿不到」行为消失；仓库会多出这些 tracked 文件。`.env.example.local` 这类模板名后挂本地后缀的写法仍按凭据处理。
 2. **含凭据的分支从「照常合并」变成「拒绝合并 + partial」**：worker 自提交的 `.env` 不再进主 checkout，用户会看到更多 `partial`，收件箱只给移除/确认的收尾命令。已 tracked 的凭据不受影响。
 3. **未跟踪目录的判定从逐文件变成「前缀 + lstat」**：结果等价，但每个 changed 路径多一次 `lstat`；大目录下 status 输出从 8.5 MB 降到十几字节。
 
 ### 回滚点
 
-- 代码回滚：按提交单独 revert。`d06d43a`（缓冲）→ 回到 `-uall` 与精确匹配；`2ec5194`（凭据）→ 去掉 `mergeAll` 的分支扫描与 `blocked-credentials` 文案，回到「照常合并」；`43c0733`（白名单）→ 回到「`.env*` 一律跳过」。
+- 代码回滚：按提交单独 revert。`2d1eaea`（缓冲）→ 回到 `-uall` 与精确匹配；`79da210`（凭据）→ 去掉 `mergeAll` 的分支扫描与 `blocked-credentials` 文案，回到「照常合并」；`1d18cdb`（白名单）→ 回到「`.env*` 一律跳过」。红队复审后的三处修改在后续提交里，revert 时一并处理。
 - 无数据迁移、无版本号变化、无新增运行时依赖；已产生的 `blocked-credentials` 只是 run 记录里的一个状态，revert 后旧代码把它当普通未合并行处理。
 
-### 红队审查（占位）
+### 红队审查
 
-待复审。建议重点：
+结论：**无阻断，可合并**。红队实测与建议的三处已在同一分支修完：
 
-1. `-unormal` 后「前缀 + lstat」是否仍有可构造的覆盖路径（例如未跟踪目录在 readStatus 与 merge 之间被改写）。
-2. `git ls-tree HEAD` 判新增的口径是否覆盖 rename/删除/子模块等边界。
-3. `blocked-credentials` 在 resume 与第二次 `mergeAll` 下是否会重复出现或漏掉「用户已清理」的情况。
+1. **N1 边界（已写进文档与提示）**：`-unormal` 只折叠子目录，根目录平铺 52,000 个 160 字符名文件时 `git status -z -unormal` 仍输出 9,048,000 字节、`mergeAll` 全 `skipped`。本轮不改折叠策略（git 没有「把根目录折叠成一条」的开关），改为在 `readStatus` / `readIgnored` 撞上限时给出可操作提示（上限多少、为什么撞、加 `.gitignore` 或移进子目录），文档同时写明这条边界。
+2. **过期信息（已改）**：文档回滚点与 PR 正文里的提交号改为 rebase 后的 `1d18cdb` / `79da210` / `2d1eaea`，测试数与基线改为 1626 / `d4c817a`。
+3. **`.env.<env>.example` 误杀（已改）**：例外面放宽为 `/^\.env(\..+)?\.(?:example|sample|template|dist)$/i`，逐环境模板放行；后缀仍必须是模板词，`.env.example.local` 继续拦。新增用例覆盖两侧。
+
+未验证：真实 DSH 宿主与真实 CLI 下的端到端行为（本轮只用真实 git 临时仓库、注入 `maxBuffer` 与 stub 收件箱）。
+
+### 合并
+
+squash 合并进 `main`（PR #29），合并 commit 与合并后 main 上的 CI 结果见 PR #29 的合并记录。
 
 ### 未决问题
 
@@ -672,3 +684,5 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 3. **README 未同步**：`README.zh.md` 第 353 行的 force-add 边界仍写「`.env*`、`*.pem`、`id_rsa*`、`.npmrc` 一律跳过」，既没有 `.env.example` / `id_rsa.pub` 的例外，也没写「分支里已提交的凭据会拒绝合并」。本轮按「只动 lib、测试与记录」的约束没有改 README，需单独一次文案 PR 同步 5 个语言版本。
 4. **只查分支 tip 的 diff**：历史提交里出现又被删除的密钥不会触发拦截，也不会被清理；要清理得重写分支历史，超出本轮范围。
 5. **`blocked-credentials` 没有自动清理动作**：与其它 skipped 行一样靠用户手工处理 + resume 重新评估，没有 `git filter-repo` 之类的自动化。
+6. **根级平铺的超大未跟踪目录仍会撞 8 MiB**（红队复审提出，本轮只加提示与文档）：`-unormal` 只折叠子目录，52,000 个 160 字符名文件平铺在仓库根目录时 `git status -z -unormal` 仍是 9,048,000 字节，合并会一直 `skipped`（分支保留，fail-safe）。要彻底解决得改成「只读与 changed 路径相关的状态」——例如按路径分批 `git status --porcelain -- <paths>`——属于另一轮改动，需要重新评估性能与 N 次命令的取舍。
+7. **`README` 的凭据例外未覆盖逐环境模板**：即使将来同步 README，也应写明 `.env.development.example` 这类模板放行、`.env.example.local` 拦截，避免用户按旧描述以为模板一律被跳过。
