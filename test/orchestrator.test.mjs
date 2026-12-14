@@ -3307,6 +3307,54 @@ test('auto runs disjoint declared outputs directly in the workspace without a wo
   }
 })
 
+test('auto isolates when the main checkout cannot be read instead of sharing it', async () => {
+  // A huge untracked tree used to overflow the status read, which the policy
+  // read as "no local changes" and answered with the shared directory. Two
+  // workers then wrote into one checkout on a guess. An unreadable checkout is
+  // not evidence of a clean one, so it now counts against sharing.
+  const spawner = makeSpawner(async spec => {
+    if (spec.label === '超级智能体-规划') {
+      return completed(JSON.stringify({
+        subtasks: [
+          { title: 'A', prompt: 'do A', deliverables: [{ path: 'release/a.txt' }] },
+          { title: 'B', prompt: 'do B', deliverables: [{ path: 'release/b.txt' }] },
+        ],
+      }))
+    }
+    return completed('done')
+  })
+  const workspace = fakeWorkspace()
+  workspace.status = async () => ({
+    ok: false,
+    base: '/repo',
+    entries: [],
+    reason: 'cannot read the main checkout: stdout maxBuffer length exceeded; the output cap is 8192 KiB',
+  })
+  // The isolated workers have to deliver the files they declare, so the fake
+  // checkouts are real directories. What is under test is the mode decision.
+  const worktreeRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-unreadable-'))
+  workspace.prepare = async ({ runId, index }) => {
+    const dir = path.join(worktreeRoot, runId, `w${index}`)
+    await fsp.mkdir(path.join(dir, 'release'), { recursive: true })
+    await fsp.writeFile(path.join(dir, 'release', index === 1 ? 'a.txt' : 'b.txt'), 'done\n', 'utf8')
+    workspace.prepared.push({ runId, index, dir })
+    return { ok: true, dir, branch: `superagent/${runId}-w${index}`, base: '/repo', reused: false, reason: null }
+  }
+  try {
+    const { orchestrator } = orchestratorWith({ spawner, workspace, config: { workspaceIsolation: 'auto' } })
+
+    const run = await orchestrator.start({ goal: 'unreadable checkout', parentSessionId: parent.id, parent })
+    const finished = await orchestrator.status(run.id, 10)
+
+    assert.equal(finished.workspace.mode, 'git-worktree')
+    assert.match(finished.workspace.reasons.join(' '), /cannot read the main checkout/)
+    assert.equal(workspace.prepared.length, 2, 'each worker gets its own checkout')
+    assert.equal(finished.status, 'completed')
+  } finally {
+    await fsp.rm(worktreeRoot, { recursive: true, force: true })
+  }
+})
+
 test('auto isolates when the plan does not declare disjoint output paths', async () => {
   const spawner = twoTaskSpawner()
   const workspace = fakeWorkspace()

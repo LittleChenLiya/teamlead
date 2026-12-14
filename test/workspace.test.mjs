@@ -418,6 +418,61 @@ test('an uncommitted edit inside a worker output holds that branch', async () =>
   assert.equal(await fsp.readFile(path.join(work.dir, 'notes.txt'), 'utf8'), 'worker\n')
 })
 
+test('a file staged for deletion holds the branch back instead of failing the merge', async () => {
+  // `git diff HEAD` alone only compares the working tree with HEAD. A `git rm`
+  // leaves neither a file nor a worktree difference, so the guard saw a clean
+  // path, let the merge recreate the file, and the user's removal was silently
+  // undone — or, when git refused, turned into a raw stderr line. The index is
+  // read too, so a staged change is the same `skipped` as an unstaged one.
+  const repo = await makeRepo()
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-staged-delete', index: 1 })
+  await fsp.writeFile(path.join(work.dir, 'notes.txt'), 'worker\n', 'utf8')
+  await manager.harvest({ dir: work.dir, branch: work.branch, index: 1 })
+
+  await git(repo, ['rm', '-q', '--', 'notes.txt'])
+  assert.equal((await git(repo, ['status', '--porcelain'])).trim(), 'D  notes.txt')
+
+  const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+  assert.equal(outcomes[0].status, 'skipped', outcomes[0].detail)
+  assert.deepEqual(outcomes[0].files, ['notes.txt'])
+  // The actionable remedy, not the raw merge failure.
+  assert.match(outcomes[0].detail, /local \(or ignored\) files in notes\.txt/)
+  assert.match(outcomes[0].detail, /git stash push -u --all/)
+  assert.doesNotMatch(outcomes[0].detail, /fatal:|error:/)
+  // The removal is still staged and the branch still holds the worker's bytes.
+  assert.equal((await git(repo, ['status', '--porcelain'])).trim(), 'D  notes.txt')
+  assert.equal(await fsp.readFile(path.join(work.dir, 'notes.txt'), 'utf8'), 'worker\n')
+})
+
+test('an untracked symlink is never treated as run-owned output', {
+  skip: process.platform === 'win32' ? 'creating a file symlink needs a privilege the runners do not grant' : false,
+}, async () => {
+  // Backing a path up with readFile follows the link, and writing the bytes back
+  // after a failed merge leaves a regular file where a symlink was. Same bytes
+  // therefore cannot make a symlink removable: it is held back instead.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-link-file', index: 1 })
+    await fsp.writeFile(path.join(work.dir, 'link.txt'), 'shared bytes\n', 'utf8')
+    assert.equal((await manager.harvest({ dir: work.dir, branch: work.branch, index: 1 })).status, 'committed')
+
+    await fsp.writeFile(path.join(repo, 'target.txt'), 'shared bytes\n', 'utf8')
+    await fsp.symlink('target.txt', path.join(repo, 'link.txt'))
+    assert.equal((await fsp.lstat(path.join(repo, 'link.txt'))).isSymbolicLink(), true)
+
+    const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+    assert.equal(outcomes[0].status, 'skipped', outcomes[0].detail)
+    assert.deepEqual(outcomes[0].files, ['link.txt'])
+    // The link is untouched: not replaced by the file the branch committed.
+    assert.equal((await fsp.lstat(path.join(repo, 'link.txt'))).isSymbolicLink(), true)
+    assert.equal(await fsp.readFile(path.join(repo, 'target.txt'), 'utf8'), 'shared bytes\n')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
 test('an untracked file identical to the branch is treated as this run’s output', async () => {
   const repo = await makeRepo()
   const manager = managerFor(repo)
@@ -825,6 +880,120 @@ test('a large untracked tree does not overflow the merge guard', async () => {
   }
 })
 
+test('a flat root of untracked files does not overflow the merge guard', async () => {
+  // `-unormal` collapses an untracked *directory*, never the repository root.
+  // Red team measured 52,000 long-named files sitting directly in the root:
+  // `git status --porcelain -z -unormal` printed 9,048,000 bytes, past the 8 MiB
+  // cap, and every merge became an empty "skipped" — the run stayed partial
+  // forever. The guard now asks only about the paths the branch changes, so a
+  // huge unrelated untracked root cannot reach the merge at all. The cap is
+  // shrunk instead of building that tree: the overflow is about bytes.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const long = 'r'.repeat(160)
+    await Promise.all(Array.from({ length: 300 }, (_, index) => fsp.writeFile(
+      path.join(repo, `${long}-${String(index).padStart(5, '0')}.log`), '',
+    )))
+
+    const manager = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve(), maxBuffer: 12 * 1024 })
+    const work = await manager.prepare({ runId: 'run-flat-root', index: 1 })
+    await fsp.writeFile(path.join(work.dir, 'notes.txt'), 'worker\n', 'utf8')
+    const harvested = await manager.harvest({ dir: work.dir, branch: work.branch, index: 1 })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+
+    const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+    assert.equal(outcomes[0].status, 'merged', outcomes[0].detail)
+    assert.equal(await fsp.readFile(path.join(repo, 'notes.txt'), 'utf8'), 'worker\n')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('a flat untracked root still holds back a branch that overwrites one of its files', async () => {
+  // Dropping the whole-tree status must not degrade into "nothing can overlap":
+  // the only evidence left is the file itself, so this case proves the per-path
+  // check still runs while the root is too large to list.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    // 80 characters, not 160: this name also has to exist inside the worker's
+    // worktree, and that path already carries the temp directory, the pool and
+    // the run id. 300 names of 86 characters are still about 26 KB of status
+    // output — twice the shrunken cap — while staying under Windows' MAX_PATH.
+    const long = 'r'.repeat(80)
+    const name = `${long}-00000.log`
+    await Promise.all(Array.from({ length: 300 }, (_, index) => fsp.writeFile(
+      path.join(repo, `${long}-${String(index).padStart(5, '0')}.log`), '',
+    )))
+
+    const manager = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve(), maxBuffer: 12 * 1024 })
+    const work = await manager.prepare({ runId: 'run-flat-clash', index: 1 })
+    // The branch writes one of those names, with different bytes than the copy
+    // already in the main checkout.
+    await fsp.writeFile(path.join(work.dir, name), 'branch bytes\n', 'utf8')
+    const harvested = await manager.harvest({ dir: work.dir, branch: work.branch, index: 1 })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+    await fsp.writeFile(path.join(repo, name), 'user bytes\n', 'utf8')
+
+    const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+    assert.equal(outcomes[0].status, 'skipped', outcomes[0].detail)
+    assert.deepEqual(outcomes[0].files, [name])
+    assert.equal(await fsp.readFile(path.join(repo, name), 'utf8'), 'user bytes\n')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('status collapses an untracked directory instead of failing on its size', async () => {
+  // The auto policy reads this before choosing the shared directory. `-uall`
+  // listed every file under an untracked directory, overflowed the cap and made
+  // the checkout look clean; `-unormal` reports the directory once.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const long = 'n'.repeat(160)
+    await fsp.mkdir(path.join(repo, 'node_modules'))
+    await Promise.all(Array.from({ length: 300 }, (_, index) => fsp.writeFile(
+      path.join(repo, 'node_modules', `${long}-${String(index).padStart(5, '0')}.js`), '',
+    )))
+
+    const manager = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve(), maxBuffer: 12 * 1024 })
+    const read = await manager.status()
+    assert.equal(read.ok, true, read.reason)
+    assert.deepEqual(read.entries.map(entry => entry.path), ['node_modules/'])
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('an unreadable checkout still says what the output cap means', async () => {
+  const repo = await makeRepo()
+  try {
+    const manager = createWorkspaceManager({
+      baseDir: repo,
+      sleep: () => Promise.resolve(),
+      exec: async (command, args, options) => {
+        if (args[0] === 'status') {
+          const error = new Error('stdout maxBuffer length exceeded')
+          error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+          error.stdout = ''
+          error.stderr = ''
+          throw error
+        }
+        return execFileAsync(command, args, options)
+      },
+    })
+    const read = await manager.status()
+    assert.equal(read.ok, false)
+    // Not "cannot read ...: ;" — the error itself is what the user needs to see.
+    assert.match(read.reason, /cannot read the main checkout: stdout maxBuffer length exceeded/)
+    // And it has to be actionable: a cap failure names the limit and the two
+    // ways out, because "maxBuffer exceeded" alone gives the user nothing to do.
+    assert.match(read.reason, /only untracked subdirectories are collapsed/)
+    assert.match(read.reason, /\.gitignore rule for node_modules/)
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
 test('an untracked directory only blocks the paths that really exist', async () => {
   // Reporting an untracked directory once must not turn into "the whole
   // directory is in the way": a branch that adds a new file inside it is fine,
@@ -982,7 +1151,10 @@ test('a git failure with empty stderr still reports its own message', async () =
     baseDir: repo,
     sleep: () => Promise.resolve(),
     exec: async (command, args, options) => {
-      if (args[0] === 'status' && args.includes('--ignored=matching')) {
+      // The guard's own targeted read, not a whole-tree status: ls-files is the
+      // "is this path tracked" question, and it is now the one place a merge can
+      // still be held back by an unreadable main checkout.
+      if (args[0] === 'ls-files') {
         const error = new Error('stdout maxBuffer exceeded')
         error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
         error.stdout = ''
@@ -1000,31 +1172,12 @@ test('a git failure with empty stderr still reports its own message', async () =
   assert.equal(outcomes[0].status, 'skipped')
   // Not "cannot read ...: ;" — the error itself is what the user needs to see.
   assert.match(outcomes[0].detail, /stdout maxBuffer exceeded/)
-  // And it has to be actionable: a cap failure names the limit and the two ways
-  // out, because "maxBuffer exceeded" alone gives the user nothing to do.
-  assert.match(outcomes[0].detail, /only untracked subdirectories are collapsed/)
-  assert.match(outcomes[0].detail, /\.gitignore rule for node_modules/)
-
-  // The same hint on the status read itself: a flat root with tens of thousands
-  // of files overflows even with `-unormal`, which only collapses directories.
-  const statusFailing = createWorkspaceManager({
-    baseDir: repo,
-    sleep: () => Promise.resolve(),
-    exec: async (command, args, options) => {
-      if (args[0] === 'status' && !args.includes('--ignored=matching')) {
-        const error = new Error('stdout maxBuffer length exceeded')
-        error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-        error.stdout = ''
-        error.stderr = ''
-        throw error
-      }
-      return execFileAsync(command, args, options)
-    },
-  })
-  const unreadable = await statusFailing.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
-  assert.equal(unreadable[0].status, 'skipped')
-  assert.match(unreadable[0].detail, /cannot read the main checkout: stdout maxBuffer length exceeded/)
-  assert.match(unreadable[0].detail, /only untracked subdirectories are collapsed/)
+  assert.doesNotMatch(outcomes[0].detail, /:\s*;/)
+  assert.match(outcomes[0].detail, /the branch and worktree were kept/)
+  // The branch and its checkout survive: a read failure is never permission to
+  // discard work.
+  assert.match(await git(repo, ['rev-parse', '--verify', work.branch]), /^[0-9a-f]{40}/)
+  assert.equal((await fsp.stat(work.dir)).isDirectory(), true)
 })
 
 test('a credential file is kept out of the harvest commit even without an ignore rule', async () => {
