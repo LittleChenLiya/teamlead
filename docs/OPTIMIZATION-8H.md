@@ -216,6 +216,8 @@ check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the
 退出码 0
 ```
 
+PR CI（`test.yml`，`pull_request` 事件）4 个 job 全绿：`test (ubuntu-latest, 22)`、`test (ubuntu-latest, 24)`、`test (windows-latest, 22)`、`test (windows-latest, 24)`，均 `completed success`。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
+
 ## 兼容影响
 
 1. **被忽略的声明产物变成 tracked 文件**：此前 `dist/out.txt` 写完也不会进仓库，现在会被 force-add 提交并合并到主树。副作用是仓库多出这些文件；想继续忽略，需要在合并后自行 `git rm --cached` 并接受下次运行会再次加入。
