@@ -569,8 +569,9 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 ## 第 6 轮：worktree 守卫的缓冲、凭据与白名单残留
 
 - 分支：`sprint/round6-worktree-residuals`，基线 `main` 7ec5438（PR #27 合入后；PR #28 未合入，本轮不以它为基础）
+- PR：#29（未合并，等复审）
 - 开始：2026-12-15T04:57:07+08:00
-- 结束：2026-12-15T05:12:00+08:00
+- 结束：2026-12-15T05:12:00+08:00（代码与文档）；PR CI 收尾 2026-12-15T05:28:00+08:00
 
 ### 起点问题
 
@@ -622,6 +623,8 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 
 对旧实现的失败验证：把 `lib/` 还原到 7ec5438 后跑这 5 条，4 条失败（N1 缓冲、N2 两条、N3 一条）。剩下 1 条（`only blocks the paths`）在旧实现上也通过，它防的是新逻辑「整目录拦截」的误判，不是旧缺陷的回归。
 
+PR CI 第一次（56a1995）两个 windows job 都失败在同一条 N2 用例的收尾断言：`git worktree list` 在 Windows 上用正斜杠和自己的大小写打印路径，按路径子串判断不成立（ubuntu 通过）。改为断言 `branch refs/heads/<branch>` 与目录存在（`aacafca`），两个平台都与路径形式无关。
+
 ### 测试结果
 
 `npm run check`（本机 Node v22.23.4，Linux）：
@@ -640,6 +643,8 @@ check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the
 ```
 
 新增用例耗时：workspace 文件 44 条合计约 12s，未引入 Windows 超时风险（fixture 300 个小文件 + 注入 `maxBuffer`，不做 42k 文件）。
+
+PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22/24)`、`test (windows-latest, 22/24)`，HEAD `aacafca` 全绿。前一次 HEAD `56a1995` 两个 windows job 失败，原因与用例断言有关（见上节），不是实现问题；真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
 
 ### 兼容影响
 
