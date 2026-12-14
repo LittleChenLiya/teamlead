@@ -290,7 +290,9 @@ test('engine ranges are parsed as semver and incompatible or unavailable hosts a
   assert.equal(satisfiesSemver('2.3.9', '1.2.3 - 2.3'), true)
   assert.equal(satisfiesSemver('2.4.0', '1.2.3 - 2.3'), false)
   assert.equal(satisfiesSemver('1.3.0-beta.1', '>=1.3.0-beta.0 <1.3.0'), true)
-  assert.equal(satisfiesSemver('1.3.0-beta.1', '*'), false)
+  // Hosts pass includePrerelease, so a wildcard admits prereleases: 1.3.0-beta.1
+  // is greater than the implicit 0.0.0 lower bound.
+  assert.equal(satisfiesSemver('1.3.0-beta.1', '*'), true)
   assert.throws(() => satisfiesSemver('1.0.0', '>=1.0.0 ||'), { code: 'INVALID_ENGINE_RANGE' })
 
   const incompatibleItem = signedItem({ engines: { node: '>=26', dsh: '*' } })
@@ -302,6 +304,49 @@ test('engine ranges are parsed as semver and incompatible or unavailable hosts a
 
   const unsupported = client(async () => jsonResponse({ items: [signedItem({ engines: { npm: '*' } })] }))
   await rejectsCode(() => unsupported.search(), 'UNSUPPORTED_ENGINE')
+})
+
+test('prerelease versions compare by value instead of being excluded', () => {
+  const cases = [
+    ['0.2.3-alpha.4', '>=0.2.2-rc.1 <0.4.0-0', true],
+    ['0.3.0-rc.2', '>=0.2.2-rc.1 <0.4.0-0', true],
+    ['0.4.0-rc.1', '>=0.2.2-rc.1 <0.4.0-0', false],
+    ['0.2.2-alpha.3', '>=0.2.2-rc.1 <0.4.0-0', false],
+    ['0.3.0-rc.2', '<0.3.0-0', false],
+    ['24.14.1-rc.1', '>=24.9.0 <25', true],
+    ['25.0.0-rc.1', '>=24.9.0 <25', false],
+    ['1.2.4-beta.1', '^1.2.3', true],
+    ['2.0.0-beta', '^1.2.3', false],
+    ['1.3.0-beta.1', '*', true],
+    ['1.2.3-beta.1', '1.2.3 - 2.0.0', true],
+  ]
+  for (const [version, range, expected] of cases) {
+    assert.equal(satisfiesSemver(version, range), expected, `${version} against ${range}`)
+  }
+})
+
+test('caret and tilde desugar prerelease and build operands instead of never matching', () => {
+  const cases = [
+    ['0.2.5', '^0.2.3', true],
+    ['0.3.0', '^0.2.3', false],
+    ['0.2.2', '^0.2.2-rc.1', true],
+    ['0.2.2-rc.5', '~0.2.2-rc.1', true],
+    ['1.2.4', '^1.2.3+build', true],
+    ['1.2.3', '~1.2.3-beta.1', true],
+    ['1.9.0', '^1.2.3-beta.1', true],
+    ['2.0.0', '^1.2.3-beta.1', false],
+  ]
+  for (const [version, range, expected] of cases) {
+    assert.equal(satisfiesSemver(version, range), expected, `${version} against ${range}`)
+  }
+})
+
+test('a signed item constrained to ^0.2.2 is searchable on a 0.2.5 host', async () => {
+  const item = signedItem({ engines: { node: '>=24.9.0 <25', dsh: '^0.2.2' } })
+  const market = client(async () => jsonResponse({ items: [item] }), { dshVersion: '0.2.5' })
+  const result = await market.search()
+  assert.equal(result.items.length, 1)
+  assert.equal(result.items[0].engines.dsh, '^0.2.2')
 })
 
 test('artifact hash mismatch is detected against the signed digest', async () => {

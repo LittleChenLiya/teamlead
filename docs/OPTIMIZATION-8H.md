@@ -378,3 +378,77 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 13. **N4（P3）git 版本门槛写错**：`--ignored=matching` 实际从 2.16 起可用，不是文档里写的 2.29；README 边界段要改准，并给不支持时的可读提示（现在只会是一条 git 用法错误）。
 14. **N5（P3）`release()` 仍用 `--ignored -uall`**：大 ignored 树时它也会溢出，结果是 `kept-leftovers`、worktree 永久保留（fail-safe，不丢数据，只占磁盘）。可改用 `--ignored=matching`，代价是 detail 里只能点名目录而不是具体文件。
 
+
+## 第 4 轮：市场客户端引擎范围的预发布语义
+
+- 分支：`sprint/round4-semver`，基线 `main` b5aca3d（PR #26 未合入，沿用 1580 用例）
+- 开始：2026-12-15T03:58:38+08:00
+- 结束：2026-12-15T04:04:24+08:00
+
+### 起点问题
+
+宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定引擎范围（见 `test/host-compat.test.mjs` 注释与用例），而 `lib/market-client.js` 的 `satisfiesSemver` 实现的是 npm 默认语义：先按比较器判一遍，再要求预发布版本必须与某个比较器共享同一 core。结果是市场条目把 `0.2.3-alpha.4`、`0.3.0-rc.2`、`24.14.1-rc.1` 这类宿主版本判成不兼容，宿主上装不了。
+
+另外三个硬缺陷，属于「范围内永远匹配不上」：
+
+1. `^`/`~`/`~>` 的操作数带预发布或 build 元数据时（`^0.2.2-rc.1`、`~1.2.3-beta.1`、`^1.2.3+build`），`PARTIAL` 匹配失败后落到通用分支，返回一个 `^`/`~` 比较器，而 `comparatorMatches` 只认 `> >= = < <=`，默认分支返回 false。
+2. `^0.M.P`（M>0）上界算成 `0.0.P+1`，应为 `0.M+1.0`，`^0.2.3` 对 `0.2.5` 返回 false。
+3. 派生边界不带 `-0`。删除预发布门槛后，`^1.2.3`、`<25`、`=1.2` 这类边界必须靠 `-0` 才能继续把 `2.0.0-beta`、`25.0.0-rc.1` 挡在外面；改前这两个版本是被门槛挡住的，所以单个缺陷看不出差异，删门槛时不同步补 `-0` 就会变成「上界破洞」。
+
+### 本轮并行只读分析项
+
+1. 宿主语义取证：在 `test/host-compat.test.mjs` 与插件清单里确认 `includePrerelease: true`，确定目标不是 npm 默认语义。
+2. 恒 false 分支定位：`PARTIAL` 正则不接受预发布与 build 后缀，回落到「不支持的 operator」。
+3. 上界算式复核：逐条比对 `^`/`~`/`~>`/部分版本/hyphen 的派生边界，定位 `^0.M.P` 与缺 `-0` 两类偏差。
+4. 现有断言影响面：只有 `1.3.0-beta.1` 对 `*` 一条会翻转，其余 1580 条断言与本次语义变更无冲突。
+5. `normalizeItem` 异常冒泡：确认一条坏条目会 reject 整次搜索；本轮不改（会改变既有错误契约与相关用例），留作未决问题。
+
+### 改动
+
+只动 `lib/market-client.js`，零依赖，`index.js` 与错误码均未动。
+
+- 删除 `satisfiesSemver` 里的预发布门槛，预发布按数值比较，等价于 npm 的 `includePrerelease: true`。
+- 新增 `boundary(core)`：派生边界统一带 `-0`。`upperForPartial`（`>1.2`、`<=1.2`、`=1.2`、`~1.2` 的上界）与 caret 上界都改用它。
+- 新增 `partialLower(lower, specified)`：部分版本（`1.2`、`1.x`）派生下界带 `-0`；三个分量都写死时保持原值，因此 `^0.2.3` 的下界仍是 `>=0.2.3`（与 npm 一致，`0.2.3-beta` 不匹配），`^0.2` 的下界是 `>=0.2.0-0`。
+- `<` 的部分版本分支改用 `partialLower`，`<25` 变成 `<25.0.0-0`，`25.0.0-rc.1` 不再进入 `>=24.9.0 <25`。
+- 新增 `caretUpper(core, specified)` 并修掉 `^0.M.P` 分支：`^0.2.3` 上界为 `0.3.0-0`，`^0.0` 为 `0.1.0-0`，`^0.0.3` 为 `0.0.4-0`。
+- `^`/`~`/`~>` 在操作数写全时也在通用分支脱糖：下界保留原预发布，上界按 core 加 `-0`，build 元数据不参与比较。
+- hyphen 左边界走新增的 `hyphenLower`，`1.2.3 - 2.0.0` 变成 `>=1.2.3-0 <=2.0.0`，`1.2.3-beta.1` 因此满足；左边界本身带预发布时不再补 `-0`。
+- `INVALID_ENGINE_RANGE`、`INVALID_SEMVER`、`MISSING_HOST_VERSION`、`ENGINE_INCOMPATIBLE` 的触发条件与文案没变。
+
+### 对拍
+
+把 npm 的 `semver@7.8.6` 装进 `/tmp`（不进仓库、不进 `dependencies`），对 `satisfies(version, range, { includePrerelease: true })` 做差分：129 个版本（含 `-0`/`-alpha`/`-rc.1`/`+build` 组合与真实宿主版本）× 1367 个范围（`=`/`>=`/`>`/`<`/`<=`/`^`/`~`/`~>`、部分版本、hyphen、`||`），161895 对判定。
+
+结果：除「部分版本带 build 元数据」（如 `1.2+build`，本轮不改，仍报 `INVALID_SEMVER`）以外，**0 处不一致**。
+
+改前（`git show b5aca3d:lib/market-client.js`）与改后在同一矩阵上对比：28152 对由 false 变 true，**0 对由 true 变 false**，即纯放宽，没有把原本能装的市场条目挡掉。
+
+### 测试
+
+`test/market-client.test.mjs` 新增 3 个用例、翻转 1 条断言：
+
+- 预发布按数值比较：`0.2.3-alpha.4` / `0.3.0-rc.2` 满足 `>=0.2.2-rc.1 <0.4.0-0`，`0.4.0-rc.1` / `0.2.2-alpha.3` 不满足；`0.3.0-rc.2` 不满足 `<0.3.0-0`；`24.14.1-rc.1` 满足 `>=24.9.0 <25` 而 `25.0.0-rc.1` 不满足；`1.2.4-beta.1` 满足 `^1.2.3`，`2.0.0-beta` 不满足；`1.3.0-beta.1` 满足 `*`；`1.2.3-beta.1` 满足 `1.2.3 - 2.0.0`。
+- caret/tilde 脱糖：`0.2.5` 满足 `^0.2.3`、`0.3.0` 不满足；`0.2.2` 满足 `^0.2.2-rc.1`；`0.2.2-rc.5` 满足 `~0.2.2-rc.1`；`1.2.4` 满足 `^1.2.3+build`；`1.2.3` 满足 `~1.2.3-beta.1`；`1.9.0` 满足 `^1.2.3-beta.1`、`2.0.0` 不满足。
+- 端到端：`engines.dsh: '^0.2.2'` 的签名条目在 dsh 0.2.5 下 `search` 返回 1 条，不再抛 `ENGINE_INCOMPATIBLE`。
+- 翻转的断言：`1.3.0-beta.1` 对 `*` 由 false 改为 true，属本轮语义变更本身。
+
+```
+$ npm run check
+# tests 1583 / pass 1583 / fail 0
+check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the entry points are shipped
+退出码 0
+```
+
+基线 1580，本轮新增 3，1583 全过。
+
+### 红队审查
+
+（占位，待复核后补。）
+
+### 未决问题
+
+1. `normalizeItem` 的异常仍会冒泡成整次 `search` 失败，一条坏条目能挡住整个市场列表；是否改为逐条跳过并在结果里带 `rejected` 计数，需要单独决定（会改动既有错误契约与用例）。
+2. 部分版本带 build 元数据（`1.2+build`）npm 接受、本实现报 `INVALID_SEMVER`。本轮按「不改错误行为」保留，等确认真实注册表是否会出现这种写法再处理。
+3. 全部为通配符的操作数（`>x`、`<*`）本实现一律当作无约束，npm 把 `>x`/`<x` 判成 `<0.0.0-0`（永不满足）。这类写法在市场里没有实际意义，本轮未改。
+4. 本轮只放宽判定，宿主真实安装路径（`createInstallHandoff` → 宿主 review）没有变化；预发布宿主上装到的包是否真的跑得起来，仍要宿主侧验证。
