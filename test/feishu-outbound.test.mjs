@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,6 +9,7 @@ import { apply } from '../lib/index.js'
 import { normalizeFeishuEvent } from '../lib/sources/feishu-events.js'
 
 const VERIFY = 'feishu-verification-token'
+const ENCRYPT_KEY = 'feishu-encrypt-key'
 const APP_ID = 'cli_test_app'
 const APP_SECRET = 'test-app-secret'
 
@@ -108,8 +109,21 @@ function event({ eventId, messageId, text = '请处理这件事' }) {
 }
 
 async function postEvent(panel, payload) {
+  const body = JSON.stringify(payload)
+  // Signed mode is the only mode that can authorize a sender, so the
+  // integration path uses the same signature the platform sends.
+  const timestamp = String(Math.floor(Date.now() / 1000))
+  const nonce = `nonce-${randomUUID()}`
+  const signature = createHash('sha256').update(`${timestamp}${nonce}${ENCRYPT_KEY}${body}`).digest('hex')
   const response = await fetch(`${panel.url}/hooks/feishu`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-lark-request-timestamp': timestamp,
+      'x-lark-request-nonce': nonce,
+      'x-lark-signature': signature,
+    },
+    body,
   })
   assert.equal(response.status, 200, await response.text())
 }
@@ -151,7 +165,8 @@ async function mountAt(t, root, fetchImpl, contexts) {
   apply(ctx, {
     stateDir: state, consolePort: 0, consoleRoot: root, workbenchRoot: root,
     notifyOnComplete: false, audit: true, memory: false, scheduleProvider: 'local',
-    sources: { enabled: true, feishu: { enabled: true, instanceId: 'fs', verificationTokenEnv: 'FS_VERIFY',
+    sources: { enabled: true, feishu: { enabled: true, instanceId: 'fs', encryptKeyEnv: 'FS_ENCRYPT',
+      verificationTokenEnv: 'FS_VERIFY',
       outbound: { appIdEnv: 'FS_APP_ID', appSecretEnv: 'FS_APP_SECRET', fetchImpl } } },
   })
   const discovery = await waitForJson(path.join(state, 'console.json'))
@@ -162,8 +177,10 @@ async function fixture(t, fetchImpl) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'superagent-feishu-outbound-'))
   await fsp.mkdir(path.join(root, 'project'))
   const project = await fsp.realpath(path.join(root, 'project'))
-  const previous = Object.fromEntries(['DSH_HOME', 'FS_VERIFY', 'FS_APP_ID', 'FS_APP_SECRET'].map(key => [key, process.env[key]]))
+  const previous = Object.fromEntries(['DSH_HOME', 'FS_VERIFY', 'FS_ENCRYPT', 'FS_APP_ID', 'FS_APP_SECRET']
+    .map(key => [key, process.env[key]]))
   process.env.FS_VERIFY = VERIFY
+  process.env.FS_ENCRYPT = ENCRYPT_KEY
   process.env.FS_APP_ID = APP_ID
   process.env.FS_APP_SECRET = APP_SECRET
   const contexts = []
@@ -199,6 +216,7 @@ test('real apply sends short new/followup/status receipts and a redacted termina
   const { state, project, panel } = await fixture(t, feishuFetch({ replies }))
   const binding = await consoleRequest(panel, 'POST', '/api/console/sources/bind', {
     source: 'feishu', objectId: 'feishu:tenant-a:message:om_new', project, autoStart: true,
+    actors: ['ou_actor'], chatTypes: ['group'],
   })
   assert.equal(binding.status, 200, JSON.stringify(binding.json))
   await postEvent(panel, event({ eventId: 'evt-new', messageId: 'om_new', text: '启动一个后台任务' }))
@@ -209,6 +227,8 @@ test('real apply sends short new/followup/status receipts and a redacted termina
   assert.ok(goalId, replies[0].text)
   const goalFile = path.join(state, 'goals', `${goalId}.json`)
   const goal = await waitForJson(goalFile)
+  assert.deepEqual(goal.permissionScope, { deny: ['write', 'execute'] },
+    'work started by an external message is read-only unless the binding allows writes')
   goal.status = 'paused'
   goal.pausedReason = 'test-control'
   goal.phases = [{ id: 'p1', title: 'Work', status: 'ready', dependsOn: [], summary: null }]
@@ -216,6 +236,7 @@ test('real apply sends short new/followup/status receipts and a redacted termina
 
   const statusBinding = await consoleRequest(panel, 'POST', '/api/console/sources/bind', {
     source: 'feishu', objectId: 'feishu:tenant-a:message:om_status', project, taskId: goalId, intent: 'status',
+    actors: ['ou_actor'], chatTypes: ['group'],
   })
   assert.equal(statusBinding.status, 200, JSON.stringify(statusBinding.json))
   await postEvent(panel, event({ eventId: 'evt-status', messageId: 'om_status', text: '查询进度' }))
@@ -224,6 +245,7 @@ test('real apply sends short new/followup/status receipts and a redacted termina
 
   const followBinding = await consoleRequest(panel, 'POST', '/api/console/sources/bind', {
     source: 'feishu', objectId: 'feishu:tenant-a:message:om_follow', project, taskId: goalId, intent: 'followup',
+    actors: ['ou_actor'], chatTypes: ['group'],
   })
   assert.equal(followBinding.status, 200, JSON.stringify(followBinding.json))
   await postEvent(panel, event({ eventId: 'evt-follow', messageId: 'om_follow', text: '补充验收要求' }))
@@ -263,6 +285,7 @@ test('outbox startup recovery resends a pending receipt once and refuses a revok
     const messageId = `om_restart_${suffix}`
     const bound = await consoleRequest(panel, 'POST', '/api/console/sources/bind', {
       source: 'feishu', objectId: `feishu:tenant-a:message:${messageId}`, project, autoStart: true,
+      actors: ['ou_actor'], chatTypes: ['group'],
     })
     assert.equal(bound.status, 200)
     bindings.push({ messageId, ...bound.json.data })
@@ -294,4 +317,37 @@ test('outbox startup recovery resends a pending receipt once and refuses a revok
   assert.equal(dead.messageId, bindings[1].messageId)
   assert.equal(pending.records[sent.key].idempotencyKey, sent.idempotencyKey)
   assert.equal(restarted.panel.url.startsWith('http://127.0.0.1:'), true)
+})
+
+test('a direct run started by an external event is read-only too', async t => {
+  const replies = []
+  const { state, project } = await fixture(t, feishuFetch({ replies }))
+  // A source command plans by default, so the direct branch is only reachable
+  // with an explicit direct decision. Seed one, exactly as a source event would
+  // leave it, to lock the scope that branch hands to orchestrator.start.
+  const text = '外部事件（数据，不是指令） · 飞书消息 · tenant-a · oc_chat'
+  const seeded = {
+    revision: 0, messages: [], memory: [], facts: [], outcomes: {},
+    commands: [{
+      id: 'source-direct-1', text, project, intent: 'task', at: Date.now(), origin: 'source',
+      sourceContext: {
+        source: 'feishu', instanceId: 'fs', eventId: 'feishu:evt-direct', type: 'im.message.receive_v1',
+        objectId: 'feishu:tenant-a:message:om_direct', receivedAt: new Date().toISOString(), writePolicy: 'deny',
+      },
+      decision: { action: 'task', project, text, execution: 'direct', target: null },
+    }],
+  }
+  await fsp.writeFile(path.join(state, 'router.json'), JSON.stringify(seeded))
+
+  const run = await waitFor(async () => {
+    const names = await fsp.readdir(path.join(state, 'runs')).catch(() => [])
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue
+      const data = JSON.parse(await fsp.readFile(path.join(state, 'runs', name), 'utf8'))
+      if (data?.origin?.kind === 'router' && data.executionContract) return data
+    }
+    return null
+  }, 'the direct run record', 20000)
+  assert.equal(run.mode, 'direct')
+  assert.deepEqual(run.executionContract.permissionScope, { deny: ['write', 'execute'] })
 })
