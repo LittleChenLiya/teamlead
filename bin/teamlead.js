@@ -322,7 +322,11 @@ async function main(argv) {
   // The MCP server owns stdin and has its own flag set, so it never goes
   // through the parser that expects a goal or a run id.
   if (argv[0] === 'mcp') return runMcp(argv.slice(1))
-  if (argv[0] === 'setup') return runSetup(argv.slice(1))
+  if (argv[0] === 'setup') {
+    const code = await runSetup(argv.slice(1))
+    await showStarTipOnce(process.env, { json: false }, code)
+    return code
+  }
   if (argv.length === 1 && argv[0] === 'version') {
     process.stdout.write(`${await readVersion()}\n`)
     return 0
@@ -336,7 +340,11 @@ async function main(argv) {
     process.stdout.write(`${USAGE}\n`)
     return options.command || options.help ? 0 : 2
   }
-  if (options.command === 'doctor') return runDoctor(options)
+  if (options.command === 'doctor') {
+    const code = await runDoctor(options)
+    await showStarTipOnce(process.env, options, code)
+    return code
+  }
   const commands = new Set(['run', 'demo', 'status', 'resume', 'list', 'report', 'cancel'])
   if (!commands.has(options.command)) throw new UsageError(`未知命令 ${options.command}`)
   if (options.command === 'demo' && options.goal !== DEMO_GOALS.zh && options.goal !== DEMO_GOALS.en) {

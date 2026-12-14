@@ -130,6 +130,17 @@ test('teamlead demo starts the built-in read-only run and links the project', as
   assert.doesNotMatch(again.stdout, /star helps/)
 })
 
+test('doctor asks once for a star in a forced tip environment', async t => {
+  const { stateDir } = await tempDirs(t)
+  const env = { ...process.env, TEAMLEAD_TIPS: '1', TEAMLEAD_LANG: 'en-US' }
+  const first = await startBin('teamlead.js', ['doctor', '--state-dir', stateDir], { env }).done
+  assert.equal(first.code, 0, first.stderr)
+  assert.match(first.stdout, /star helps/)
+  const second = await startBin('teamlead.js', ['doctor', '--state-dir', stateDir], { env }).done
+  assert.equal(second.code, 0, second.stderr)
+  assert.doesNotMatch(second.stdout, /star helps/)
+})
+
 test('teamlead-mcp answers a session and finishes a run over stdio', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const input = [
