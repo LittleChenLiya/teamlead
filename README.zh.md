@@ -354,7 +354,7 @@ was lost. Resolve with: git -C "/home/me/projects/api" merge superagent/20261115
 
 **worker 自己提交也算数。** worker 自行 `git add -f` + `git commit` 之后 checkout 是干净的，`git status` 什么也不说。harvest 因此会再问一次分支：`git rev-list --count HEAD --not <主 checkout HEAD>`，领先就按 `committed` 走正常合并，不再把「干净」当成「没做事」——旧版本会把这种 worktree 直接释放，留下一条没人合并的孤儿分支。
 
-**合并前的同名文件守卫。** 主 checkout 里挡在分支改动路径上的文件分三种处理：未跟踪、字节相同 → 备份后删除，由 merge 重新创建；未跟踪、字节不同 → `skipped`，分支和 worktree 都保留；**被 `.gitignore` 忽略的同名文件同样纳入判断**（读 `git status --porcelain -z --ignored=matching -uall`，再用 `lstat` 确认文件仍在），内容相同才删除重建，内容不同一律 `skipped`。这里用 `--ignored=matching` 而不是 `--ignored`：后者会把被忽略目录里的每个文件都列出来，几万个生成文件名就能撑爆 8 MiB 的命令输出缓冲，让所有合并变成空报错的 `skipped`；前者只报 `dist/` 一条，守卫再按路径前缀判断。两边都用 NUL 分隔的 `-z` 输出，是因为 git 默认会把非 ASCII 路径写成 C 风格八进制转义（`"dist/\346\212\245..."`）——旧实现两侧键永远不相等，中文名的被忽略文件照样被 `git merge` 以退出码 0 覆盖。`skipped` 的提示会写明 `git stash push -u` 不包含被忽略文件，要用 `git stash push -u --all`，或先把这些文件移走再合并。
+**合并前的同名文件守卫。** 守卫只检查分支自己改动的路径，不再读整棵 checkout 的 `git status`。branch diff 给出的每个路径在主 checkout 做一次 `lstat`：磁盘上没有这个文件 → 没有可覆盖的内容，交给 `git merge` 创建；存在且 `git ls-files` 说它 tracked → 交给 git 自己的合并与冲突检测，只有该文件在 checkout 里有本地改动（`git diff HEAD` 看得见）时才按原语义 `skipped`；存在但未跟踪 → 按内容判断，字节相同 → 备份后删除、由 merge 重新创建，字节不同 → `skipped`，分支和 worktree 都保留。**被 `.gitignore` 忽略的同名文件走同一条未跟踪分支**：`ls-files` 不会列出它，`git check-ignore -q` 只用来在提示里点名「这个文件被忽略，`git status` 看不见」，所以「ignored 同名不覆盖」的语义没变。之所以不再读全量 status：`-unormal` 只折叠未跟踪的子目录，根目录平铺的 5.2 万个 160 字符名文件仍输出 9,048,000 字节，超过 8 MiB 后每个 worker 都变成空报错的 `skipped`，run 永远停在 `partial`；改成按改动路径提问后，工作量和 diff 大小成正比，与仓库里有多少未跟踪文件无关。所有路径仍用 NUL 分隔的 `-z` 输出，因为 git 默认会把非 ASCII 路径写成 C 风格八进制转义（`"dist/\346\212\245..."`）——旧实现两侧键永远不相等，中文名的被忽略文件照样被 `git merge` 以退出码 0 覆盖。`skipped` 的提示仍写明 `git stash push -u` 不包含被忽略文件，要用 `git stash push -u --all`，或先把这些文件移走再合并。
 
 **释放门禁。** 只有同时满足四个条件才删除 worktree 和分支：harvest 判 `no-changes`、分支没有领先主 checkout 的提交、checkout 里没有只在磁盘上的声明产物、`git status --ignored` 里没有被忽略且未被声明的文件。其它情况一律保留并说明：harvest 失败、声明产物没进提交、`changedPaths` 读不到（git 报错不再被当成「没有差异」）。状态分三种：声明产物只在 worktree 里是 `kept-artifacts`，`superagent_status` 会打印可执行的收尾动作（把文件复制到主 checkout，或在 worktree 里 `git add -f` 后提交再合并），run 降级为 `partial`；只是构建残留（`node_modules`、缓存）是 `kept-leftovers`，目录保留并点名，但**不会**让 run 降级，也不渲染「复制产物」的指令；分支安全但 checkout 有残留时，合并本身照常记 `merged`，run 仍是 `completed`。如果分支已经是 `HEAD` 的祖先（比如用户按提示手工合并过），或者用户已经把文件原样复制进主 checkout，下一次合并会返回 `no-changes` 并写明原因，然后释放 worktree——`kept-artifacts` 的行会在接下来的合并（包括 resume）里重新评估，不会被永久跳过。
 
@@ -369,6 +369,8 @@ workspace: isolation was requested but is unavailable — /tmp/notes is not a gi
 so a per-worker worktree cannot be created; workers shared /tmp/notes, so their edits can
 overwrite each other
 ```
+
+**auto 策略：读不到主 checkout 时选择隔离，而不是共享。** auto 会先读一次主 checkout 的 `git status --porcelain -z -unormal`，把条目按路径段和计划声明的交付物比对：没有交集就共享目录、并行直写。`-unormal` 把未跟踪目录折叠成一条（`node_modules/`），不再逐个列出文件，所以一棵几万文件的未跟踪树不会再把这次读取撑爆。万一仍然读不到（根目录平铺的超大未跟踪树、git 报错），这次判断按「无法确认干净」处理：宁可给每个 worker 建 worktree，也不让两个 worker 写进同一个目录，原因写进 run 的 `workspace.reasons`。旧实现把读取失败当成「没有本地改动」，会直接选共享目录。
 
 **宿主 provider 的并发与状态。** `workspaceProvider: host` 强制 `maxParallel=1`。create/restore 会短暂切换父 cwd 后恢复；`<stateDir>/workspace-host.json` 中的保留记录由跨进程锁 `<stateDir>/workspace-host.json.lock` 保护。Windows 真实 `workspace-write` 运行曾因 ACL 失败；临时 `danger-full-access` 宿主随后成功创建 worktree 并恢复父 cwd。
 

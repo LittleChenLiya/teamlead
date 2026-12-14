@@ -686,3 +686,109 @@ squash 合并进 `main`（PR #29），合并 commit 与合并后 main 上的 CI 
 5. **`blocked-credentials` 没有自动清理动作**：与其它 skipped 行一样靠用户手工处理 + resume 重新评估，没有 `git filter-repo` 之类的自动化。
 6. **根级平铺的超大未跟踪目录仍会撞 8 MiB**（红队复审提出，本轮只加提示与文档）：`-unormal` 只折叠子目录，52,000 个 160 字符名文件平铺在仓库根目录时 `git status -z -unormal` 仍是 9,048,000 字节，合并会一直 `skipped`（分支保留，fail-safe）。要彻底解决得改成「只读与 changed 路径相关的状态」——例如按路径分批 `git status --porcelain -- <paths>`——属于另一轮改动，需要重新评估性能与 N 次命令的取舍。
 7. **`README` 的凭据例外未覆盖逐环境模板**：即使将来同步 README，也应写明 `.env.development.example` 这类模板放行、`.env.example.local` 拦截，避免用户按旧描述以为模板一律被跳过。
+
+# 第 7 轮改动记录：mergeAll 改为按改动路径定向检查
+
+- 分支：`sprint/round7-targeted-guard`，基线 `main` ddbef75（PR #29 合入后）
+- PR：`sprint/round7-targeted-guard` → `main`（未合并，等复审）
+- 开始：2026-12-15T06:34:07+08:00
+- 结束：2026-12-15T06:58:00+08:00
+
+### 起点问题
+
+红队实测（可采信），第 6 轮「未决问题」第 1、6 条的直接后果：
+
+1. **根级平铺的未跟踪目录仍撑爆守卫**：`readStatus` 用 `git status --porcelain -z -unormal`。`-unormal` 折叠的是「整个未跟踪子目录」，仓库根目录不会被折叠：52,000 个 160 字符名文件平铺在根目录时输出 9,048,000 字节，超过 8 MiB，`mergeAll` 里每个 worker 都变成空报错的 `skipped`，run 永久 `partial`。
+2. **`readIgnored` 折叠了子目录，但仍是全量读**：`--ignored=matching -unormal` 遇到同一棵树同样要列出每条未跟踪路径，只是溢出点比 `-uall` 靠后。
+3. **`status()`（auto 策略）仍 `-uall`**：大未跟踪树让它在 8 MiB 处失败返回 `ok:false`，orchestrator 把「读不到」当成「没有本地改动」，于是选 shared（不隔离），几个 worker 写进同一个 checkout。
+
+### 本轮并行只读分析项
+
+1. 守卫读路径盘点：`mergeAll` 的 `readStatus`、`readIgnored`，`release()` 的 `uncommittedLeftovers`（`--ignored -uall`），`status()`（`-uall`）。只有前两条能影响合并结论；后两条是 fail-safe 或策略判断，语义不同，不能一起改。
+2. tracked 语义盘点：旧守卫只把 **`git status` 里出现的** 改动路径纳入重叠，所以「tracked 且干净」本来就走 `git merge`，「tracked 且有本地改动」才是 `skipped`。定向检查必须保留后者，否则既丢测试，也丢 `git stash push -u --all` 这条可执行提示。
+3. `git check-ignore` 语义：`0` = 被忽略、`1` = 没有规则命中、其它 = 真失败；被忽略目录下的文件也会被判定为 ignored，所以 `dist/out.txt` 不需要读目录本身。
+4. 参数长度：`ls-files` / `diff` 一次传全部分支改动路径，在 Windows 32K 命令行上限下不可靠；按 100 条分批，单批输出也只与这批路径有关。
+
+### 改动
+
+只动 `lib/workspace.js`、`lib/orchestrator.js`、`test/workspace.test.mjs`、`test/orchestrator.test.mjs`、`README.zh.md` 与本文件；未动 `index.js`、依赖、版本号与发布白名单。
+
+**1. `mergeAll` 不再读全量 status（`lib/workspace.js`）**
+
+- 删掉 `mergeAll` 内的 `readStatus`、`readIgnored`、`underEntry`。守卫换成 `localOverlaps(keys, branch)`，只看 `changedPaths` 给出的路径：
+  - `lstat` 磁盘上没有这个路径 → 没有可覆盖的内容，交给 `git merge` 创建（或由它报错）；
+  - `lstat` 存在且 `git ls-files -z -- <paths>` 说它 tracked → 交给 `git merge` 的合并与冲突检测；只有 `git diff --name-only -z HEAD -- <paths>` 也列出它（有本地改动）时才 `skipped`，与旧语义一致；
+  - 存在但未跟踪（含被 `.gitignore` 忽略）→ `git check-ignore -q` 区分并记录 ignored，再按字节判定：与分支同内容 → 备份后删除、由 merge 重建；不同内容 → `skipped`，分支与 worktree 保留。
+- `git check-ignore` 退出码不是 `0`/`1` 时整条分支 `skipped` 并说明原因，不猜。
+- `overflowHint` 提到模块级 `outputCapHint(result, maxBuffer)`；manager 内新增 `readStatus(cwd, flags, label)`，`uncommittedLeftovers` 复用它（仍是 `--ignored -uall`，fail-safe 不变）。
+- `status()` 改 `-unormal`：未跟踪目录折叠成一条，`dirtyHitsScope` 的路径段前缀比较仍能命中该目录下声明的交付物；读不到时返回带 `outputCapHint` 的 `reason`。
+
+**2. auto 策略：读不到主 checkout 时隔离（`lib/orchestrator.js`）**
+
+- `safe` 条件加上 `status.ok`：读不到不再等价于「没有本地改动」。此时按「无法确认干净」处理，给每个 worker 建 worktree，并把 `status.reason` 写进 `workspace.reasons`。
+
+**3. 文档（`README.zh.md`）**
+
+- 「合并前的同名文件守卫」按定向检查重写（lstat / ls-files / `git diff HEAD` / check-ignore 各自负责什么，为什么不再读全量 status），保留 `-z` 与 `--ignored` 相关的历史说明。
+- 隔离一节新增「auto 策略：读不到主 checkout 时选择隔离，而不是共享」，写明 `-unormal` 的折叠效果与失败时的保守方向。
+
+### 测试
+
+新增 5 个用例（`test/workspace.test.mjs` 4 个、`test/orchestrator.test.mjs` 1 个），并改写 1 个旧用例，1626 → 1631：
+
+- `a flat root of untracked files does not overflow the merge guard`：300 个 160 字符名文件平铺在仓库根目录，`maxBuffer` 缩到 12 KiB（旧实现的 status 输出约 55 KB），worker 改 `notes.txt` 后 `mergeAll` 仍 `merged`，主 checkout 拿到改动。
+- `a flat untracked root still holds back a branch that overwrites one of its files`：同一棵平铺树，分支改写的同名未跟踪文件内容不同 → `skipped`、`files` 点名该路径、本地字节不变。这条防的是「定向检查退化成什么都不检查」。
+- `status collapses an untracked directory instead of failing on its size`：300 个长名文件放在 `node_modules/`，12 KiB 缓冲下 `status()` 仍 `ok:true`，条目只有 `node_modules/` 一条。
+- `an unreadable checkout still says what the output cap means`：注入 status 溢出，`status()` 返回 `ok:false`，`reason` 里保留输出上限、只折叠子目录、`.gitignore` / 移进子目录两条出路。
+- `a git failure with empty stderr still reports its own message`（改写）：溢出注入点从 `status --ignored=matching`（mergeAll 已不再调用）改到 `ls-files`，断言 `skipped`、错误原文可见、分支与 worktree 都保留。
+- `auto isolates when the main checkout cannot be read instead of sharing it`（orchestrator）：`status()` 返回 `ok:false`、计划里两个交付物不相交 → `workspace.mode` 是 `git-worktree`、两个 worker 各拿一份 checkout、`reasons` 里带读取失败原因。旧实现走 shared。
+
+失败验证：新用例先在旧实现（`ddbef75` 的 `lib/`）上跑，7 条按名字筛出的用例里 6 条失败（根级平铺两条、status 折叠、status 提示、改写后的 ls-files 一条、orchestrator 一条），唯一通过的是同名字筛到的无关用例。实现完成后再做一次抽验：把 `localOverlaps` 临时改回先读一次全量 `git status --porcelain -z -unormal` 并在失败时 skip，两条根级平铺用例立即失败，改回定向检查后重新通过。
+
+`npm run check`（本机 Node v22.23.4，Linux）：
+
+```
+$ npm run check
+# tests 1631
+# pass 1631
+# fail 0
+# duration_ms 157041.971685
+
+> node scripts/check-pack.mjs
+check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the entry points are shipped
+退出码 0
+```
+
+数目与预期一致：`ddbef75` 基线 1626（#29 的 +6），本轮 +5 = 1631；发布白名单不变，仍是 127 个文件。
+
+### 兼容影响
+
+1. **根级平铺的超大未跟踪树不再让合并 `skipped`**：合并的读取量从「整棵 checkout」变成「分支改动路径数」，与未跟踪文件数无关。
+2. **tracked 且本地有改动的同名文件仍 `skipped`**：`git diff HEAD` 定向确认，提示文案（含 `git stash push -u --all`）不变。
+3. **tracked 但本地已删除（未提交）不再挡合并**：旧实现从 `git status` 里看到 ` D` 就 `skipped`；新实现磁盘上没有这个文件，按「没有可覆盖的内容」交给 `git merge` 重建。这是本轮唯一收紧不到位的语义变化，回滚点见下。
+4. **`status()` 改 `-unormal`**：未跟踪目录折叠成一条并参与路径段前缀比较，一个未跟踪目录里只要包含计划声明的交付物路径就会被判为脏（更保守，会多建 worktree，不会少建）；读不到时改为隔离。
+5. **每个合并多 2~4 次 git 调用**（`ls-files`、`diff HEAD`，以及每条未跟踪同名路径的 `check-ignore`），`lstat` 是纯文件系统调用；输出都只与改动路径有关。
+
+### 风险
+
+- **`lstat` / `check-ignore` 与 merge 之间的时窗**：比较字节之后、`git merge` 之前，用户仍可能改写该文件。窗口与旧的「status → lstat → hash-object」同量级，且没有加锁；缓解是备份原字节，merge 失败时回写。ignored 文件是这个窗口里最危险的一类，因为 git 覆盖它不会报错。
+- **Windows**：符号链接需要特权，`lstat` 对 symlink/junction 的判断沿用既有结论；`check-ignore` 只取退出码，不解析输出，避免大小写与引号差异；所有路径以 `--` 分隔并按 100 条分批，避开 32K 命令行上限。
+- **`git diff HEAD` 依赖 HEAD 存在**：`probe()` 已要求仓库至少有一次提交，无 HEAD 时不会走到守卫。
+- **未验证**：真实 DSH 宿主与真实 claude/codex/opencode CLI 的端到端路径不在本轮覆盖范围内，仍只有真实 git 临时仓库 + 注入 `maxBuffer` / `exec`。
+
+### 回滚点
+
+- 按提交单独 revert：守卫定向检查一个提交、auto 隔离判断一个提交、文档一个提交。回滚守卫后回到「`mergeAll` 读全量 `git status -z -unormal` + `--ignored=matching`」的行为，根级平铺场景会重新变成全量 `skipped`（fail-safe，不丢数据）。
+- 无数据迁移、无版本号变化、无新增运行时依赖、无目录或发布白名单变化。已落盘的 run 记录里状态字段不变，旧代码把新记录当普通 `skipped` / `git-worktree` 处理。
+
+### 红队审查（占位）
+
+本轮尚未收到红队复审结论，待补。需要重点复核的三处：`localOverlaps` 的 `lstat → check-ignore → hash-object → merge` 时窗、tracked 本地删除的语义变化、`status()` 改 `-unormal` 后 `dirtyHitsScope` 的前缀比较。
+
+### 未决问题
+
+1. **`release()` 仍用 `--ignored -uall`**（沿用第 3 轮未决 N5、第 6 轮未决 2）：大 ignored 树或大未跟踪树时溢出成 `kept-leftovers`，fail-safe 但占磁盘。方向是按 `declared` 路径定向判断，需先确认「释放时不能漏掉只在 worktree 里的文件」这条不变量。
+2. **根级平铺仍然影响 `status()` 本身**：auto 策略那次读取仍是全量 `-unormal`，52,000 个根级文件依旧会溢出；本轮只把后果从「共享目录」改成「隔离」，读大小本身没变。
+3. **本地未提交删除不再挡合并**：见「兼容影响」第 3 条；若要保留旧语义，需要在 `lstat` 缺失时补一次 `ls-files --error-unmatch` 判定并归入 `unsafe`，代价是多一次进程。
+4. **只查分支 tip 的 diff**（沿用第 6 轮未决 4）：历史提交里出现又删除的密钥不会触发拦截。
+5. **其它语言 README 未同步**：本轮只改 `README.zh.md`，`README.md` / `README.en.md` / `README.es.md` / `README.ja.md` / `README.ko.md` 的守卫与 auto 段落仍是旧描述。
