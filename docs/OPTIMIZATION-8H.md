@@ -690,7 +690,7 @@ squash 合并进 `main`（PR #29），合并 commit 与合并后 main 上的 CI 
 # 第 7 轮改动记录：mergeAll 改为按改动路径定向检查
 
 - 分支：`sprint/round7-targeted-guard`，基线 `main` ddbef75（PR #29 合入后）
-- PR：`sprint/round7-targeted-guard` → `main`（未合并，等复审）
+- PR：#30（`sprint/round7-targeted-guard` → `main`，未合并，等复审）
 - 开始：2026-12-15T06:34:07+08:00
 - 结束：2026-12-15T06:58:00+08:00
 
