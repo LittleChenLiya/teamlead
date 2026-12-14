@@ -21,6 +21,7 @@ import {
 } from '../lib/orchestrator.js'
 import { createMemory } from '../lib/memory.js'
 import { ACTIVE_STATUSES, createStore } from '../lib/store.js'
+import { createWorkspaceManager } from '../lib/workspace.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -3457,7 +3458,9 @@ test('a dirty checkout inside the worker output leaves a real run partial and na
     assert.match(finished.error, /1 worker branch\(es\) were not merged/)
     const item = (finished.attention?.items ?? []).find(entry => entry.source === 'workspace-merge')
     assert.ok(item, 'the unmerged branch must be explained in the inbox')
-    assert.match(item.question, /stash push -u -m superagent-before-merge/)
+    assert.match(item.question, /stash push -u --all -m superagent-before-merge/)
+    // `-u` alone skips ignored files, so the card says so explicitly.
+    assert.match(item.question, /git stash push -u` skips it/)
     // The user's edit stays exactly where they left it; the delivered version
     // remains on the kept branch.
     assert.equal(await fsp.readFile(path.join(session, 'a.txt'), 'utf8'), 'local edit\n')
@@ -3628,6 +3631,235 @@ test('a worker that never finished keeps its checkout visible instead of disappe
   assert.match(leftover.detail, /did not finish/)
   // Only the finished worker's branch was offered to the merger.
   assert.equal(finished.workspace.merges.filter(merge => merge.status === 'merged').length, 1)
+})
+
+test('a harvest that reports no changes cannot release a checkout holding the declared artifact', async () => {
+  const base = await tempDir()
+  const dir = await tempDir()
+  const workspace = diskWorkspace(base, dir)
+  const harvested = []
+  // A realistic no-changes shape: the real harvest never reports a declared
+  // file as present, so the gate has to ask the checkout itself. The file is
+  // written by the worker below and exists only in this directory.
+  workspace.harvest = async spec => {
+    harvested.push(spec)
+    return {
+      status: 'no-changes', files: [], commit: null, detail: null,
+      declared: [], declaredPresent: 0,
+    }
+  }
+  const released = []
+  workspace.release = async spec => { released.push(spec) }
+  // A kept row offered to the merger comes back kept: the branch changes no
+  // file and the declared artifact still exists only in the checkout.
+  workspace.mergeAll = async workers => workers.map(worker => ({
+    index: worker.index,
+    branch: worker.branch,
+    dir,
+    status: 'kept-artifacts',
+    files: ['out.txt'],
+    detail: 'the branch changes no file, but the checkout still holds the declared artifact(s) out.txt',
+  }))
+  const spawner = deliverableSpawner(async () => {
+    await fsp.writeFile(path.join(dir, 'out.txt'), 'kept on disk\n', 'utf8')
+  })
+  const { orchestrator } = orchestratorWith({
+    spawner,
+    workspace,
+    config: { workspaceIsolation: true, attempts: 1 },
+  })
+
+  const run = await orchestrator.start({ goal: 'keep the declared file', parentSessionId: parent.id, parent })
+  const finished = await orchestrator.status(run.id, 10)
+
+  assert.equal(released.length, 0, 'the checkout must not be released while the declared file exists')
+  // The declared paths travel with the harvest request, otherwise it has
+  // nothing to look for on disk.
+  assert.deepEqual(harvested[0].artifacts, ['out.txt'])
+  assert.equal(finished.subtasks[0].workspace.status, 'kept-artifacts')
+  assert.match(finished.subtasks[0].workspace.detail, /declared artifact/)
+  const kept = finished.workspace.merges.find(merge => merge.index === 1)
+  assert.equal(kept.status, 'kept-artifacts')
+  assert.deepEqual(kept.files, ['out.txt'])
+  assert.equal(kept.dir, dir)
+  // A file the user cannot find in the target directory is not a completion.
+  assert.equal(finished.status, 'partial')
+  assert.match(finished.error, /not merged/)
+  const card = (finished.attention?.items ?? []).find(item => item.source === 'workspace-merge')
+  assert.ok(card, 'the kept artifacts must reach the attention inbox')
+  // The branch may already be in HEAD, so merging it is not the remedy.
+  assert.match(card.question, /copy .*out of the kept worktree/)
+  assert.match(card.question, /git add -f/)
+})
+
+test('a worker that commits its own ignored artifact reaches the main checkout', async () => {
+  // The second blocker end to end: a worker that commits `dist/out.txt` itself
+  // leaves a clean checkout. Treating that as no-changes released the worktree
+  // and orphaned the branch, so the run completed with an empty target.
+  const repo = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-self-commit-'))
+  const gitIn = async (cwd, args) => execFileAsync('git', args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t',
+      GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+    },
+  })
+  try {
+    await gitIn(repo, ['init', '-b', 'main'])
+    await gitIn(repo, ['config', 'core.autocrlf', 'false'])
+    await fsp.writeFile(path.join(repo, 'notes.txt'), 'line one\n', 'utf8')
+    await fsp.writeFile(path.join(repo, '.gitignore'), 'dist/\n', 'utf8')
+    await gitIn(repo, ['add', '-A'])
+    await gitIn(repo, ['commit', '-m', 'initial'])
+
+    const workspace = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve() })
+    const spawner = makeSpawner(async spec => {
+      if (spec.label === '超级智能体-规划') {
+        return completed(JSON.stringify({
+          subtasks: [{
+            title: 'build the bundle',
+            prompt: 'write dist/out.txt',
+            deliverables: [{ path: 'dist/out.txt', kind: 'text' }],
+          }],
+        }))
+      }
+      // The worker writes the ignored artifact and commits it on its own.
+      await fsp.mkdir(path.join(spec.cwd, 'dist'), { recursive: true })
+      await fsp.writeFile(path.join(spec.cwd, 'dist', 'out.txt'), 'self committed\n', 'utf8')
+      await gitIn(spec.cwd, ['add', '-f', '--', 'dist/out.txt'])
+      await gitIn(spec.cwd, ['commit', '-m', 'worker commit'])
+      return completed('wrote and committed the bundle')
+    })
+    const { orchestrator } = orchestratorWith({
+      spawner,
+      workspace,
+      config: { workspaceIsolation: true, attempts: 1 },
+    })
+
+    const run = await orchestrator.start({ goal: 'build the bundle', parentSessionId: parent.id, parent })
+    const finished = await orchestrator.status(run.id, 20)
+
+    assert.equal(finished.status, 'completed', finished.error ?? '')
+    assert.equal(finished.subtasks[0].workspace.status, 'committed')
+    assert.equal(finished.workspace.merges.filter(merge => merge.status === 'merged').length, 1)
+    assert.equal(await fsp.readFile(path.join(repo, 'dist', 'out.txt'), 'utf8'), 'self committed\n')
+    assert.equal((await gitIn(repo, ['worktree', 'list', '--porcelain'])).stdout.includes('.superagent'), false)
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('build leftovers in a kept worktree do not downgrade a finished run', async () => {
+  // A worker that installs dependencies leaves only ignored files behind. That
+  // is not an undelivered artifact: the run stays completed, the row says
+  // kept-leftovers, and no copy instruction is rendered.
+  const repo = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-leftovers-'))
+  const gitIn = async (cwd, args) => execFileAsync('git', args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t',
+      GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+    },
+  })
+  try {
+    await gitIn(repo, ['init', '-b', 'main'])
+    await gitIn(repo, ['config', 'core.autocrlf', 'false'])
+    await fsp.writeFile(path.join(repo, 'notes.txt'), 'line one\n', 'utf8')
+    await fsp.writeFile(path.join(repo, '.gitignore'), 'node_modules/\n', 'utf8')
+    await gitIn(repo, ['add', '-A'])
+    await gitIn(repo, ['commit', '-m', 'initial'])
+
+    const workspace = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve() })
+    const spawner = makeSpawner(async spec => {
+      if (spec.label === '超级智能体-规划') {
+        return completed(JSON.stringify({ subtasks: [{ title: 'install deps', prompt: 'install dependencies' }] }))
+      }
+      await fsp.mkdir(path.join(spec.cwd, 'node_modules', 'pkg'), { recursive: true })
+      await fsp.writeFile(path.join(spec.cwd, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1\n', 'utf8')
+      return completed('installed dependencies')
+    })
+    const { orchestrator } = orchestratorWith({
+      spawner,
+      workspace,
+      config: { workspaceIsolation: true, attempts: 1 },
+    })
+
+    const run = await orchestrator.start({ goal: 'install deps', parentSessionId: parent.id, parent })
+    const finished = await orchestrator.status(run.id, 20)
+
+    assert.equal(finished.status, 'completed', finished.error ?? '')
+    const row = finished.workspace.merges.find(merge => merge.index === 1)
+    assert.equal(row.status, 'kept-leftovers')
+    assert.ok(row.dir && (await fsp.stat(row.dir)).isDirectory())
+    assert.equal((finished.attention?.items ?? []).some(item => item.source === 'workspace-merge'), false)
+    const text = (finished.workspace.merges ?? []).map(merge => merge.status).join(',')
+    assert.equal(text.includes('kept-artifacts'), false)
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('the aggregator and the acceptance judge run in a run-scoped scratch directory', async () => {
+  const stateDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-state-'))
+  const store = createStore(stateDir)
+  await store.init()
+  try {
+    const atSpawn = new Map()
+    const spawner = makeSpawner(async spec => {
+      const role = spec.label === '超级智能体-汇总' ? 'aggregator'
+        : spec.label === '超级智能体-验收' ? 'verifier' : null
+      if (role) {
+        atSpawn.set(role, {
+          cwd: spec.cwd,
+          ignore: await fsp.readFile(path.join(spec.cwd, '.gitignore'), 'utf8').catch(() => null),
+        })
+      }
+      if (spec.label === '超级智能体-规划') {
+        return completed(JSON.stringify({ subtasks: [{ title: 'A', prompt: 'do A' }, { title: 'B', prompt: 'do B' }] }))
+      }
+      if (spec.label === '超级智能体-验收') {
+        return completed(JSON.stringify({ achieved: true, failed: [], next: null }))
+      }
+      if (spec.label === '超级智能体-汇总') return completed('report')
+      return completed('done')
+    })
+    const { orchestrator } = orchestratorWith({ store, spawner, config: { reviewerEnabled: false } })
+
+    const run = await orchestrator.start({
+      goal: 'two jobs, one report',
+      parentSessionId: parent.id,
+      parent,
+      goalMode: { acceptance: [{ id: 'a1', text: '两项都完成' }], maxRounds: 1 },
+    })
+    const finished = await orchestrator.status(run.id, 20)
+    assert.equal(finished.status, 'completed')
+
+    const summary = spawner.calls.find(call => call.label === '超级智能体-汇总')
+    const judge = spawner.calls.find(call => call.label === '超级智能体-验收')
+    assert.ok(summary && judge, 'both read-only children must have run')
+    assert.equal(summary.cwd, path.join(stateDir, 'runs', run.id, 'scratch', 'aggregator'))
+    assert.equal(judge.cwd, path.join(stateDir, 'runs', run.id, 'scratch', 'verifier'))
+    for (const role of ['aggregator', 'verifier']) {
+      const seen = atSpawn.get(role)
+      assert.ok(seen, `${role} must have run`)
+      // A state directory inside a repository must not leak these files while
+      // the child is running.
+      assert.match(seen.ignore ?? '', /^\*$/m)
+    }
+    // The scratch directories are scaffolding, not output: a finished run
+    // removes them instead of leaking a tree per run.
+    await assert.rejects(fsp.stat(path.join(stateDir, 'runs', run.id, 'scratch')))
+    // The known gap is recorded in the same test: the planner is still not
+    // isolated, and this run says so rather than implying otherwise.
+    const planner = spawner.calls.find(call => call.label === '超级智能体-规划')
+    assert.equal(planner.cwd, null)
+  } finally {
+    await fsp.rm(stateDir, { recursive: true, force: true })
+  }
 })
 
 test('planner assumptions and unresolved questions reach the run and the worker', async () => {
@@ -4050,6 +4282,18 @@ function diskWorkspace(base, dir) {
     },
     async harvest() {
       return { status: 'committed', files: [], commit: 'abc1234', detail: null }
+    },
+    async uncommittedArtifacts({ dir, artifacts = [] }) {
+      // What the checkout itself would answer: declared paths that exist on
+      // disk are the only copy when nothing was committed.
+      const present = []
+      for (const entry of artifacts) {
+        const rel = typeof entry === 'string' ? entry : entry?.path
+        if (typeof rel !== 'string' || !rel) continue
+        const stats = await fsp.lstat(path.join(dir, rel)).catch(() => null)
+        if (stats?.isFile()) present.push(rel)
+      }
+      return { ok: true, files: present, skipped: [] }
     },
     async mergeAll(workers) {
       return workers.map(worker => ({
