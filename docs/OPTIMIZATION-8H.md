@@ -1,9 +1,9 @@
 # 第 1 轮改动记录：发布链路加 tag 前校验
 
 - 开始：2026-12-15 00:08:41 CST
-- 结束：本次改动提交后回填
+- 结束：2026-12-15 00:17:15 CST
 - 分支：`sprint/round1-release-gate`，基线 `507aa35`
-- PR：开 PR 后回填
+- PR：[#23](https://github.com/LittleChenLiya/teamlead/pull/23)
 
 ## 起点问题
 
