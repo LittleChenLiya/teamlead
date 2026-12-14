@@ -3648,6 +3648,16 @@ test('a harvest that reports no changes cannot release a checkout holding the de
   }
   const released = []
   workspace.release = async spec => { released.push(spec) }
+  // A kept row offered to the merger comes back kept: the branch changes no
+  // file and the declared artifact still exists only in the checkout.
+  workspace.mergeAll = async workers => workers.map(worker => ({
+    index: worker.index,
+    branch: worker.branch,
+    dir,
+    status: 'kept-artifacts',
+    files: ['out.txt'],
+    detail: 'the branch changes no file, but the checkout still holds the declared artifact(s) out.txt',
+  }))
   const spawner = deliverableSpawner(async () => {
     await fsp.writeFile(path.join(dir, 'out.txt'), 'kept on disk\n', 'utf8')
   })
@@ -3734,6 +3744,58 @@ test('a worker that commits its own ignored artifact reaches the main checkout',
     assert.equal(finished.workspace.merges.filter(merge => merge.status === 'merged').length, 1)
     assert.equal(await fsp.readFile(path.join(repo, 'dist', 'out.txt'), 'utf8'), 'self committed\n')
     assert.equal((await gitIn(repo, ['worktree', 'list', '--porcelain'])).stdout.includes('.superagent'), false)
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('build leftovers in a kept worktree do not downgrade a finished run', async () => {
+  // A worker that installs dependencies leaves only ignored files behind. That
+  // is not an undelivered artifact: the run stays completed, the row says
+  // kept-leftovers, and no copy instruction is rendered.
+  const repo = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-leftovers-'))
+  const gitIn = async (cwd, args) => execFileAsync('git', args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t',
+      GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+    },
+  })
+  try {
+    await gitIn(repo, ['init', '-b', 'main'])
+    await gitIn(repo, ['config', 'core.autocrlf', 'false'])
+    await fsp.writeFile(path.join(repo, 'notes.txt'), 'line one\n', 'utf8')
+    await fsp.writeFile(path.join(repo, '.gitignore'), 'node_modules/\n', 'utf8')
+    await gitIn(repo, ['add', '-A'])
+    await gitIn(repo, ['commit', '-m', 'initial'])
+
+    const workspace = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve() })
+    const spawner = makeSpawner(async spec => {
+      if (spec.label === '超级智能体-规划') {
+        return completed(JSON.stringify({ subtasks: [{ title: 'install deps', prompt: 'install dependencies' }] }))
+      }
+      await fsp.mkdir(path.join(spec.cwd, 'node_modules', 'pkg'), { recursive: true })
+      await fsp.writeFile(path.join(spec.cwd, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1\n', 'utf8')
+      return completed('installed dependencies')
+    })
+    const { orchestrator } = orchestratorWith({
+      spawner,
+      workspace,
+      config: { workspaceIsolation: true, attempts: 1 },
+    })
+
+    const run = await orchestrator.start({ goal: 'install deps', parentSessionId: parent.id, parent })
+    const finished = await orchestrator.status(run.id, 20)
+
+    assert.equal(finished.status, 'completed', finished.error ?? '')
+    const row = finished.workspace.merges.find(merge => merge.index === 1)
+    assert.equal(row.status, 'kept-leftovers')
+    assert.ok(row.dir && (await fsp.stat(row.dir)).isDirectory())
+    assert.equal((finished.attention?.items ?? []).some(item => item.source === 'workspace-merge'), false)
+    const text = (finished.workspace.merges ?? []).map(merge => merge.status).join(',')
+    assert.equal(text.includes('kept-artifacts'), false)
   } finally {
     await fsp.rm(repo, { recursive: true, force: true })
   }

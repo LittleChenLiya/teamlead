@@ -570,7 +570,7 @@ test('a checkout holding an undeclared ignored file is kept instead of deleted',
   await fsp.writeFile(path.join(work.dir, 'dist', 'stray.txt'), 'not declared\n', 'utf8')
 
   const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
-  assert.equal(outcomes[0].status, 'no-changes')
+  assert.equal(outcomes[0].status, 'kept-leftovers')
   assert.equal(normalize(outcomes[0].dir), normalize(work.dir))
   assert.match(outcomes[0].detail, /dist\/stray\.txt/)
   assert.equal(await fsp.readFile(path.join(work.dir, 'dist', 'stray.txt'), 'utf8'), 'not declared\n')
@@ -635,11 +635,118 @@ test('a declared symlink pointing outside the checkout is refused and named', as
     artifacts: ['leak.txt'],
   }])
   // The link is not a declared, committed artifact, so the checkout is not
-  // released over it either.
-  assert.equal(outcomes[0].status, 'no-changes')
+  // released over it either — and it is debris, not an undelivered deliverable.
+  assert.equal(outcomes[0].status, 'kept-leftovers')
   assert.equal(normalize(outcomes[0].dir), normalize(work.dir))
   assert.match(outcomes[0].detail, /leak\.txt/)
   assert.equal(await fsp.readFile(secret, 'utf8'), 'secret\n')
+})
+
+test('a non-ASCII ignored file in the main checkout is never overwritten', async () => {
+  // git quotes non-ASCII paths as C-style octal escapes in the default
+  // porcelain output, so the guard compared an escaped name with a raw one and
+  // never matched. The merge then overwrote the user's file with exit code 0.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-unicode', index: 1 })
+  await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'dist', '报告.txt'), 'worker bytes\n', 'utf8')
+  const harvested = await manager.harvest({
+    dir: work.dir,
+    branch: work.branch,
+    index: 1,
+    artifacts: ['dist/报告.txt'],
+  })
+  assert.equal(harvested.status, 'committed', harvested.detail)
+
+  await fsp.mkdir(path.join(repo, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(repo, 'dist', '报告.txt'), 'user bytes\n', 'utf8')
+  assert.equal((await git(repo, ['status', '--porcelain'])).trim(), '')
+
+  const outcomes = await manager.mergeAll([{
+    index: 1,
+    dir: work.dir,
+    branch: work.branch,
+    artifacts: ['dist/报告.txt'],
+  }])
+  assert.equal(outcomes[0].status, 'skipped')
+  assert.deepEqual(outcomes[0].files, ['dist/报告.txt'])
+  assert.equal(await fsp.readFile(path.join(repo, 'dist', '报告.txt'), 'utf8'), 'user bytes\n')
+  assert.equal(await fsp.readFile(path.join(work.dir, 'dist', '报告.txt'), 'utf8'), 'worker bytes\n')
+})
+
+test('a checkout holding only build leftovers keeps the directory without claiming a deliverable', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'node_modules/\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-deps', index: 1 })
+  await fsp.mkdir(path.join(work.dir, 'node_modules', 'pkg'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1\n', 'utf8')
+
+  const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+  assert.equal(outcomes[0].status, 'kept-leftovers')
+  assert.match(outcomes[0].files.join(','), /node_modules/)
+  assert.equal(normalize(outcomes[0].dir), normalize(work.dir))
+})
+
+test('a kept artifact the user copied into the main checkout settles on the next pass', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-copied', index: 1 })
+  await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), 'copied\n', 'utf8')
+
+  const first = await manager.mergeAll([{
+    index: 1,
+    dir: work.dir,
+    branch: work.branch,
+    artifacts: ['dist/out.txt'],
+  }])
+  assert.equal(first[0].status, 'kept-artifacts')
+
+  // The user follows the printed instruction and copies the file by hand.
+  await fsp.mkdir(path.join(repo, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(repo, 'dist', 'out.txt'), 'copied\n', 'utf8')
+
+  // Without this the row stayed kept forever and a resume could never finish.
+  const second = await manager.mergeAll([{
+    index: 1,
+    dir: work.dir,
+    branch: work.branch,
+    artifacts: ['dist/out.txt'],
+  }])
+  assert.equal(second[0].status, 'no-changes', second[0].detail)
+  assert.match(second[0].detail, /already identical in the main checkout/)
+  assert.equal(second[0].dir, null)
+  assert.equal((await git(repo, ['worktree', 'list', '--porcelain'])).includes(normalize(work.dir)), false)
+})
+
+test('a declaration for the whole checkout is refused instead of walked', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-root', index: 1 })
+  const harvested = await manager.harvest({ dir: work.dir, branch: work.branch, index: 1, artifacts: ['.'] })
+  assert.equal(harvested.status, 'no-changes', harvested.detail)
+  assert.match(harvested.detail, /declares the whole checkout/)
+  assert.equal((await git(work.dir, ['ls-files'])).trim(), 'notes.txt')
+})
+
+test('a declared credential file is not force-added', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': '.env*\ncredentials/\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-secret', index: 1 })
+  await fsp.mkdir(path.join(work.dir, 'credentials'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, '.env.local'), 'SECRET=1\n', 'utf8')
+  await fsp.writeFile(path.join(work.dir, 'credentials', 'server.pem'), 'KEY\n', 'utf8')
+
+  const harvested = await manager.harvest({
+    dir: work.dir,
+    branch: work.branch,
+    index: 1,
+    artifacts: ['.env.local', 'credentials'],
+  })
+  assert.equal(harvested.status, 'no-changes', harvested.detail)
+  assert.match(harvested.detail, /credential file/)
+  assert.equal((await git(work.dir, ['ls-files', '--', '.env.local', 'credentials/server.pem'])).trim(), '')
 })
 
 test('describeWorkspace turns merge outcomes into lines a user can act on', () => {
@@ -653,6 +760,7 @@ test('describeWorkspace turns merge outcomes into lines a user can act on', () =
       { index: 3, status: 'conflict', branch: 'superagent/r-w3', dir: 'C:\\state\\workspaces\\r\\w3', files: ['a.js', 'b.js'] },
       { index: 4, status: 'skipped', branch: 'superagent/r-w4', detail: 'the main working directory has uncommitted changes' },
       { index: 5, status: 'kept-artifacts', branch: 'superagent/r-w5', dir: 'C:\\state\\workspaces\\r\\w5', files: ['dist/out.txt'] },
+      { index: 6, status: 'kept-leftovers', branch: 'superagent/r-w6', dir: 'C:\\state\\workspaces\\r\\w6', files: ['node_modules/pkg/index.js'] },
     ],
   })
   const text = lines.join('\n')
@@ -676,6 +784,11 @@ test('describeWorkspace turns merge outcomes into lines a user can act on', () =
   assert.match(text, /先把这些文件从 worktree 复制到 C:\\repo/)
   assert.match(text, /git add -f/)
   assert.match(text, /git -C "C:\\repo" merge superagent\/r-w5/)
+  // Build leftovers are not an undelivered deliverable: they are named, but the
+  // line says the run is not downgraded and gives no copy instruction.
+  assert.match(text, /\[6\] 没有需要合并的内容，但 worktree 被保留/)
+  assert.match(text, /run 不因此降级/)
+  assert.doesNotMatch(text.split('\n').find(line => line.includes('[6]')), /复制到 C:\\repo/)
 })
 
 test('describeWorkspace repeats a workspace base warning instead of hiding it', () => {
