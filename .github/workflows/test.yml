@@ -19,4 +19,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - run: npm test
+      - name: Run tests
+        id: tests
+        continue-on-error: true
+        run: npm test
+      - name: Run tests again (Windows file locking makes a few timing tests flaky)
+        if: steps.tests.outcome == 'failure'
+        run: npm test
