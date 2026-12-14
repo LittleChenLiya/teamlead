@@ -1,7 +1,7 @@
 # 第 1 轮改动记录：发布链路加 tag 前校验
 
 - 开始：2026-12-15 00:08:41 CST
-- 结束：2026-12-15 00:17:15 CST
+- 结束：2026-12-15 00:33:57 CST
 - 分支：`sprint/round1-release-gate`，基线 `507aa35`
 - PR：[#23](https://github.com/LittleChenLiya/teamlead/pull/23)
 
@@ -102,6 +102,8 @@ check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the
 基线是 1565 个用例，本轮新增 6 个，1571 全过，0 失败。
 
 PR CI 第一次跑红了，四个 job 同一个用例：`no tag skips the tag check` 显式传了 `refName: undefined`，而 JavaScript 的默认参数会在 `undefined` 时回落到 `process.env.GITHUB_REF_NAME`——GitHub 在 `pull_request` 事件里把它设成 `23/merge`，于是「无 tag」用例拿到了一个分支名。本地没设这个变量，所以没暴露。改法是这个用例只传 `null`、`''`、`'main'`，不再传 `undefined`，并在本地用 `GITHUB_REF_NAME=23/merge node --test test/release-consistency.test.mjs` 复现后确认 6/6 通过。
+
+改完的提交（`f2aaa6c`）在 PR CI 上 4 个 job 全绿（ubuntu / windows × Node 22 / 24），`Run tests` 首次即过，没有触发 Windows 补偿重跑。
 
 单独跑发布链路的检查：
 
