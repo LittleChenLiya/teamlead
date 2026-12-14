@@ -3458,7 +3458,9 @@ test('a dirty checkout inside the worker output leaves a real run partial and na
     assert.match(finished.error, /1 worker branch\(es\) were not merged/)
     const item = (finished.attention?.items ?? []).find(entry => entry.source === 'workspace-merge')
     assert.ok(item, 'the unmerged branch must be explained in the inbox')
-    assert.match(item.question, /stash push -u -m superagent-before-merge/)
+    assert.match(item.question, /stash push -u --all -m superagent-before-merge/)
+    // `-u` alone skips ignored files, so the card says so explicitly.
+    assert.match(item.question, /git stash push -u` skips it/)
     // The user's edit stays exactly where they left it; the delivered version
     // remains on the kept branch.
     assert.equal(await fsp.readFile(path.join(session, 'a.txt'), 'utf8'), 'local edit\n')

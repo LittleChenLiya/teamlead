@@ -231,7 +231,7 @@ check-release: 1 version mismatch(es)
 # 第 3 轮改动记录：worktree 中被忽略的声明产物静默丢失
 
 - 开始：2026-12-15 01:57:20 CST
-- 结束：2026-12-15 03:15:00 CST（首轮 `npm run check` 三次，含合并 #24 后一次 147s；红队第一轮修复后复跑 172s；第二轮修复后复跑 189s）
+- 结束：2026-12-15 04:05:00 CST（首轮 `npm run check` 三次，含合并 #24 后一次 147s；红队第一轮 172s；第二轮 189s；第三轮 166s）
 - 分支：`sprint/round3-worktree-artifacts`，基线 `5ce7c4d`（main）；#24 合入后另把 main `b5aca3d` 并入本分支（只有本文件尾部的记录段冲突，两侧都保留）
 - PR：[#26](https://github.com/LittleChenLiya/teamlead/pull/26)
 
@@ -284,7 +284,7 @@ check-release: 1 version mismatch(es)
 
 红队判阻断、不能合并，两条都在同一分支上修完：
 
-1. **被忽略的同名文件被静默覆盖。** `mergeAll` 的冲突守卫只读 `git status --porcelain -uall`，被 `.gitignore` 忽略的文件不出现在里面，`git merge` 直接覆盖且退出码 0。现在合并前把 `changed` 里每条路径与 `git status --porcelain -z --ignored -uall` 求交集，再用 `lstat` 确认文件仍在：主 checkout 里存在且被忽略、内容与分支相同 → 走既有备份后删除；内容不同 → 进 `unsafe` → `skipped` 并保留分支。
+1. **被忽略的同名文件被静默覆盖。** `mergeAll` 的冲突守卫只读 `git status --porcelain -uall`，被 `.gitignore` 忽略的文件不出现在里面，`git merge` 直接覆盖且退出码 0。现在合并前把 `changed` 里每条路径与 `git status --porcelain -z --ignored=matching -uall` 求交集，再用 `lstat` 确认文件仍在：主 checkout 里存在且被忽略、内容与分支相同 → 走既有备份后删除；内容不同 → 进 `unsafe` → `skipped` 并保留分支。
 2. **`kept-artifacts` 状态失真、没有收尾出口。** 真实链路是 first `mergeAll` skipped → 用户手工合并 → second `mergeAll` 报 `kept-artifacts`，detail 说「branch has no commit of its own」但分支明明有提交，提示的 `git merge --no-ff` 是空操作，resume 每次重算，run 永远 `partial`。`changedPaths` 改为三种结果（祖先 / 确实无差异 / 读不到），祖先 → 释放 + `no-changes`；文案不再做未验证推断，收尾动作改成复制文件或在 worktree 里 `git add -f` 后提交再合并。
 3. **worker 自提交时声明产物仍丢。** worker 自己 `git add -f` + `git commit` 后 checkout 干净，harvest 返回 `no-changes`、orchestrator 释放 worktree，分支成孤儿、主树没有文件。harvest 在「staged 为空」和「status 为空」两处都改问分支（`git rev-list --count HEAD --not <主 HEAD>`），领先即按 `committed` 走正常合并。选这条而不是 `declaredPresent = declared.length`：结果更强，run 直接 `completed` 且主树真的拿到文件，而不是保留 worktree 换一个 `partial`。
 4. **一并修的数据完整性项**：`declaredFilesIn` 改 `lstat`，只接受解析后仍在 checkout 内的符号链接，外部链接跳过并记录；声明目录递归纳入（上限 500 个文件）；`release()` 释放前读 `git status --ignored`，有未声明命中就保留并说明；`mergeWorkspaces` 不再用 `outcome.detail` 覆盖 harvest 的 force-add 提示，改为拼接；run 结束时删除 `<stateDir>/runs/<id>/scratch/**`；`detail` 只对真正被 `--force` 暂存的声明文件写「were added with --force」，本来就 tracked 只是被修改的按实际动作写。
@@ -295,36 +295,43 @@ check-release: 1 version mismatch(es)
 - **F1 非 ASCII 路径仍被覆盖（阻断）**：`git diff --name-only` 输出的是 C 引号八进制转义，守卫另一侧是 `git status --ignored` 的路径，`unquotePath` 对八进制 `JSON.parse` 失败后退化成去引号字符串，`relativeKey` 又把 `\` 换成 `/`，两边键永远不相等。修法：守卫与 harvest 用到的 `git status --porcelain`、`git diff --name-only`、`git diff --cached`、`ls-tree` 全部改成 `-z`，按 `\0` 切分（新增 `parseStatusZ` / `splitZ`），不再依赖任何引号还原。补中文名用例：主 checkout 预置内容不同的被忽略 `dist/报告.txt` → `skipped`、字节不变、分支保留。
 - **F2 构建残留假 partial**：新增 `kept-leftovers` 状态。`release()` 拒绝释放但问题只是未声明的构建残留（`node_modules`、缓存）时，不再记成 `kept-artifacts`；该状态不进 `unmergedOutcomes`，run 不降级，`describeWorkspace` 只点名目录、不给「复制产物」指令。
 - **F3 force-add 提交机密**：`declaredFilesIn` 直接拒绝 `.` / 仓库根声明（不再整树遍历），并对 `.env*`、`*.pem`、`id_rsa*`、`.npmrc` 这些 basename 跳过 force-add 并写进 `detail`；README 写清这条边界。
-- **F4 文档与实现对齐**：README 里「逐个路径 `git check-ignore` 复核」改为实际的 `status --porcelain -z --ignored` + `lstat`；「合并成功但 checkout 因残留保留时 run partial」改为实际行为（合并记 `merged`、run 仍 `completed`，只有 `kept-artifacts` 才降级）；补上声明目录 8 层深度与 500 文件上限。
+- **F4 文档与实现对齐**：README 里「逐个路径 `git check-ignore` 复核」改为实际的 `status --porcelain -z --ignored=matching` + `lstat`；「合并成功但 checkout 因残留保留时 run partial」改为实际行为（合并记 `merged`、run 仍 `completed`，只有 `kept-artifacts` 才降级）；补上声明目录 8 层深度与 500 文件上限。
 - **F5 kept-artifacts 无收尾**：`mergeWorkspaces` 把 `kept-artifacts` 的行也交给 `mergeAll` 重新评估（resume 同样走这里）；`mergeAll` 在声明产物于 worktree 与主 checkout 字节相同时判定已收尾，释放 worktree 并记 `no-changes`。收件箱不再对可能已合入的分支建议 `git stash push -u`：只有真正未合并的行才给 stash/merge 配方，`kept-artifacts` 行只给复制或 `git add -f` + 提交的指令。
+
+### 7. 红队第三轮复核（P1–P4）
+
+- **P1 `--ignored -uall` 撞 8 MiB maxBuffer（阻断）**：42000 个长名 ignored 文件时该命令输出 9,065,400 字节，触发 `ERR_CHILD_PROCESS_STDIO_MAXBUFFER`，stderr 为空，detail 变成「cannot read the ignored files...: 」，所有 worker 合并 skipped、run 每次 partial。改用 `--ignored=matching`（git ≥2.29）：被忽略目录只报 `dist/` 一条，实测同场景 8.7 MB → 23 字节，守卫按路径前缀匹配 + `lstat`。同时修 `git()` 的错误文本：stderr 为空串时回退 `error.message`，缓冲溢出不再渲染成空报错。新增用例：43,000 个 185 字符名的 ignored 文件，mergeAll 仍 `merged`；注入空 stderr 的 exec，断言 detail 含 `stdout maxBuffer exceeded`。
+- **P2 skipped 的收尾指引会重现覆盖**：`git stash push -u` 不含被忽略文件，照做后 merge 仍会覆盖。`mergeAll` 的 skipped detail 与收件箱都改为 `git stash push -u --all`，并明确写出「`-u` 跳过被忽略文件」或「先移走再合并」。
+- **P3 凭据只挡 force-add，不挡 `git add -A`**：无 ignore 规则时 `.env`/`id_rsa` 仍会被 `add -A` 提交。harvest 在提交前对新出现的指定凭据 basename 执行 `git reset -q --`，把路径剔出本次提交并写进 detail；已 tracked 的文件不动（其内容本来就在仓库里，撤掉暂存反而会静默丢掉 worker 的修改）。用例：`.env` + `report.txt` 同时存在时只提交 `report.txt`。
+- **P4 英文 README 与实现矛盾**：改为「声明产物没进主 checkout → 保留并 `partial`；只有未声明的构建残留（`kept-leftovers`）→ 保留但不降级、不给复制指令」。
 
 ## 测试
 
-本轮共新增 27 个用例（首轮 10 + 红队第一轮 11 + 红队第二轮 6），`npm test` 共 1607（基线 1580 = #24 合入后的 main）：
+本轮共新增 30 个用例（首轮 10 + 红队第一轮 11 + 第二轮 6 + 第三轮 3），`npm test` 共 1610（基线 1580 = #24 合入后的 main）：
 
-- `test/workspace.test.mjs`（37 条，本轮新增 20）：忽略目录产物 worktree → committed → merge 后主树有 87 字节文件且被 tracked；二进制声明产物（`kind: binary`）合并前后 git blob hash 一致、字节相等；两个 worktree 写同一被忽略路径 → `merged` + `conflict`，冲突分支与 worktree 保留、主树等于先合并方；分支无提交但 worktree 有声明产物 → `kept-artifacts` 且不释放；分支无提交且无声明产物 → `no-changes` 并释放；声明文件已被 tracked 且未改 → `no-changes` 而不是提交失败。
-- 红队修复新增（workspace）：主 checkout 预置内容不同的被忽略 `dist/out.txt` → `skipped` 且主 checkout 字节不变、分支保留；同内容被忽略文件 → `merged`；worker 自提交被忽略产物 → `committed` + `merged` + 主树拿到文件；worker 自提交 tracked 文件 → 从分支 harvest；三步复现（skipped → 手工合并 → 第二次 `mergeAll` 返回 `no-changes` 并释放 worktree）；分支无提交但声明文件已 tracked → `no-changes` 并释放；未声明被忽略文件 → `kept-leftovers` 并保留 worktree；声明目录递归纳入并合并；声明指向 checkout 外的符号链接 → 跳过并点名；**中文名 `dist/报告.txt` 被忽略且内容不同 → `skipped`、字节不变、分支保留**；只有 `node_modules` 残留 → `kept-leftovers`；用户手工复制后第二次 `mergeAll` → `no-changes` 并释放；声明 `.` → 拒绝并记录；声明凭据文件 → 不 force-add。
+- `test/workspace.test.mjs`（40 条，本轮新增 23）：忽略目录产物 worktree → committed → merge 后主树有 87 字节文件且被 tracked；二进制声明产物（`kind: binary`）合并前后 git blob hash 一致、字节相等；两个 worktree 写同一被忽略路径 → `merged` + `conflict`，冲突分支与 worktree 保留、主树等于先合并方；分支无提交但 worktree 有声明产物 → `kept-artifacts` 且不释放；分支无提交且无声明产物 → `no-changes` 并释放；声明文件已被 tracked 且未改 → `no-changes` 而不是提交失败。
+- 红队修复新增（workspace）：主 checkout 预置内容不同的被忽略 `dist/out.txt` → `skipped` 且主 checkout 字节不变、分支保留；同内容被忽略文件 → `merged`；worker 自提交被忽略产物 → `committed` + `merged` + 主树拿到文件；worker 自提交 tracked 文件 → 从分支 harvest；三步复现（skipped → 手工合并 → 第二次 `mergeAll` 返回 `no-changes` 并释放 worktree）；分支无提交但声明文件已 tracked → `no-changes` 并释放；未声明被忽略文件 → `kept-leftovers` 并保留 worktree；声明目录递归纳入并合并；声明指向 checkout 外的符号链接 → 跳过并点名；**中文名 `dist/报告.txt` 被忽略且内容不同 → `skipped`、字节不变、分支保留**；只有 `node_modules` 残留 → `kept-leftovers`；用户手工复制后第二次 `mergeAll` → `no-changes` 并释放；声明 `.` → 拒绝并记录；声明凭据文件 → 不 force-add；无 ignore 规则的凭据文件被 `git add -A` 暂存后剔除提交；43,000 个长名 ignored 文件不撑爆守卫；空 stderr 的 git 失败仍报真实错误。
 - `test/orchestrator.test.mjs`（首轮 2 + 第一轮红队 1 + 第二轮红队 1）：stub 用例改为真实 harvest 形状（`files: []`、`declaredPresent: 0`），由 `uncommittedArtifacts` 从磁盘发现声明产物 → `released.length === 0`、`subtask.workspace.status === 'kept-artifacts'`、run `partial`，收件箱只给复制/`add -f` 指令；aggregator 与 verifier 的 cwd 是 `<stateDir>/runs/<id>/scratch/<role>`，spawn 时目录带 `.gitignore`，run 结束后 scratch 被删除，planner 的 cwd 仍为 null；真实 git 仓库端到端——worker 自提交被忽略产物后 run `completed`、分支合并、主树拿到文件；只有构建残留时 run 仍 `completed`、行为 `kept-leftovers`、无 `workspace-merge` attention。
 - `test/agent-cli.test.mjs`（首轮 2 + 红队 1）：不可表达的宿主 preset 不失败子进程且只记一次降级日志；命中另一个 CLI 后端时真的换后端执行；`presetBackend` 对未知名字返回 null；命中内置 CLI 名但命令不存在 → 回退原后端并记一行「command is not installed」降级日志，子进程仍 `completed`。
 
 ## 测试结果
 
-`npm run check`（本机 Node v22.23.4，Linux，红队第二轮修复后复跑）：
+`npm run check`（本机 Node v22.23.4，Linux，红队第三轮修复后复跑）：
 
 ```
 $ npm run check
 > node --test --test-concurrency=2 "test/*.test.mjs"
-# tests 1607
-# pass 1607
+# tests 1610
+# pass 1610
 # fail 0
-# duration_ms 189130.483713
+# duration_ms 166102.563963
 
 > node scripts/check-pack.mjs
 check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the entry points are shipped
 退出码 0
 ```
 
-PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22)`、`test (ubuntu-latest, 24)`、`test (windows-latest, 22)`、`test (windows-latest, 24)`。红队第一轮修复后 4/4 全绿；第二轮修复后的新 HEAD 需要重跑同一矩阵。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
+PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22)`、`test (ubuntu-latest, 24)`、`test (windows-latest, 22)`、`test (windows-latest, 24)`。红队第一轮、第二轮修复后均 4/4 全绿；第三轮修复后的新 HEAD 需要重跑同一矩阵。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
 
 ## 兼容影响
 

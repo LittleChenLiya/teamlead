@@ -412,6 +412,8 @@ test('an uncommitted edit inside a worker output holds that branch', async () =>
   assert.equal(outcomes[0].status, 'skipped')
   assert.deepEqual(outcomes[0].files, ['notes.txt'])
   assert.match(outcomes[0].detail, /local \(or ignored\) files in notes\.txt/)
+  // `git stash push -u` skips ignored files, so the printed remedy names --all.
+  assert.match(outcomes[0].detail, /git stash push -u --all/)
   assert.equal(await fsp.readFile(path.join(repo, 'notes.txt'), 'utf8'), 'local edit\n')
   assert.equal(await fsp.readFile(path.join(work.dir, 'notes.txt'), 'utf8'), 'worker\n')
 })
@@ -747,6 +749,98 @@ test('a declared credential file is not force-added', async () => {
   assert.equal(harvested.status, 'no-changes', harvested.detail)
   assert.match(harvested.detail, /credential file/)
   assert.equal((await git(work.dir, ['ls-files', '--', '.env.local', 'credentials/server.pem'])).trim(), '')
+})
+
+test('a large ignored tree does not overflow the merge guard', async () => {
+  // 43k long names under an ignored directory produced ~8.7 MB from
+  // `git status --ignored -uall`, which overflowed the shared 8 MiB buffer:
+  // every merge became an empty "skipped". `--ignored=matching` reports the
+  // directory once.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  try {
+    await fsp.mkdir(path.join(repo, 'dist'), { recursive: true })
+    const long = 'n'.repeat(185)
+    let batch = []
+    for (let index = 0; index < 43000; index++) {
+      const name = `${long}-${String(index).padStart(5, '0')}.js`
+      batch.push(fsp.writeFile(path.join(repo, 'dist', name), ''))
+      if (batch.length === 1000) {
+        await Promise.all(batch)
+        batch = []
+      }
+    }
+    await Promise.all(batch)
+
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-big-ignored', index: 1 })
+    await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+    await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), 'artifact\n', 'utf8')
+    const harvested = await manager.harvest({
+      dir: work.dir,
+      branch: work.branch,
+      index: 1,
+      artifacts: ['dist/out.txt'],
+    })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+
+    const outcomes = await manager.mergeAll([{
+      index: 1,
+      dir: work.dir,
+      branch: work.branch,
+      artifacts: ['dist/out.txt'],
+    }])
+    assert.equal(outcomes[0].status, 'merged', outcomes[0].detail)
+    assert.equal(await fsp.readFile(path.join(repo, 'dist', 'out.txt'), 'utf8'), 'artifact\n')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('a git failure with empty stderr still reports its own message', async () => {
+  const repo = await makeRepo()
+  const manager = createWorkspaceManager({
+    baseDir: repo,
+    sleep: () => Promise.resolve(),
+    exec: async (command, args, options) => {
+      if (args[0] === 'status' && args.includes('--ignored=matching')) {
+        const error = new Error('stdout maxBuffer exceeded')
+        error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+        error.stdout = ''
+        error.stderr = ''
+        throw error
+      }
+      return execFileAsync(command, args, options)
+    },
+  })
+  const work = await manager.prepare({ runId: 'run-buffer', index: 1 })
+  await fsp.writeFile(path.join(work.dir, 'notes.txt'), 'worker\n', 'utf8')
+  await manager.harvest({ dir: work.dir, branch: work.branch, index: 1 })
+
+  const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+  assert.equal(outcomes[0].status, 'skipped')
+  // Not "cannot read ...: ;" — the error itself is what the user needs to see.
+  assert.match(outcomes[0].detail, /stdout maxBuffer exceeded/)
+})
+
+test('a credential file is kept out of the harvest commit even without an ignore rule', async () => {
+  // The declaration filter only stops force-add. Without an ignore rule,
+  // `git add -A` staged `.env` anyway, so the commit has to drop it explicitly.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-secret-add', index: 1 })
+  await fsp.writeFile(path.join(work.dir, '.env'), 'SECRET=1\n', 'utf8')
+  await fsp.writeFile(path.join(work.dir, 'report.txt'), 'report\n', 'utf8')
+
+  const harvested = await manager.harvest({
+    dir: work.dir,
+    branch: work.branch,
+    index: 1,
+    artifacts: ['.env', 'report.txt'],
+  })
+  assert.equal(harvested.status, 'committed', harvested.detail)
+  assert.match(harvested.detail, /kept out of this commit/)
+  assert.equal((await git(work.dir, ['ls-files', '--', '.env'])).trim(), '')
+  assert.equal((await git(work.dir, ['ls-files', '--', 'report.txt'])).trim(), 'report.txt')
 })
 
 test('describeWorkspace turns merge outcomes into lines a user can act on', () => {
