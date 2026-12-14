@@ -210,8 +210,10 @@ The plugin carries no second implementation: a few command files and one `.mcp.j
 Installed as a plugin, the sidebar gains a **Superagent** entry: every task line's progress, your mid-run corrections, approval cards and artifacts stay in one conversation, and a host restart resumes the run.
 
 ```bash
-dsh plugin --profile web add @xiangyixie/teamlead
+dsh plugin --profile web add @xiangyixie/teamlead@0.28.9
 ```
+
+Bump that version when you upgrade. Installing without a version lets pnpm's minimum-release-age policy skip a fresh release and report success for an older one.
 
 Restart DSH afterwards. The plugin runs on the session's model route, so no extra API key.
 
