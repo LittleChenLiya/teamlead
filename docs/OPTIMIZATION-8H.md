@@ -231,7 +231,7 @@ check-release: 1 version mismatch(es)
 # 第 3 轮改动记录：worktree 中被忽略的声明产物静默丢失
 
 - 开始：2026-12-15 01:57:20 CST
-- 结束：2026-12-15 04:05:00 CST（首轮 `npm run check` 三次，含合并 #24 后一次 147s；红队第一轮 172s；第二轮 189s；第三轮 166s）
+- 结束：2026-12-15 04:40:00 CST（首轮 `npm run check` 三次，含合并 #24 后一次 147s；红队第一轮 172s；第二轮 189s；第三轮 166s；四审通过后只改记录）
 - 分支：`sprint/round3-worktree-artifacts`，基线 `5ce7c4d`（main）；#24 合入后另把 main `b5aca3d` 并入本分支（只有本文件尾部的记录段冲突，两侧都保留）
 - PR：[#26](https://github.com/LittleChenLiya/teamlead/pull/26)
 
@@ -300,7 +300,7 @@ check-release: 1 version mismatch(es)
 
 ### 7. 红队第三轮复核（P1–P4）
 
-- **P1 `--ignored -uall` 撞 8 MiB maxBuffer（阻断）**：42000 个长名 ignored 文件时该命令输出 9,065,400 字节，触发 `ERR_CHILD_PROCESS_STDIO_MAXBUFFER`，stderr 为空，detail 变成「cannot read the ignored files...: 」，所有 worker 合并 skipped、run 每次 partial。改用 `--ignored=matching`（git ≥2.29）：被忽略目录只报 `dist/` 一条，实测同场景 8.7 MB → 23 字节，守卫按路径前缀匹配 + `lstat`。同时修 `git()` 的错误文本：stderr 为空串时回退 `error.message`，缓冲溢出不再渲染成空报错。新增用例：43,000 个 185 字符名的 ignored 文件，mergeAll 仍 `merged`；注入空 stderr 的 exec，断言 detail 含 `stdout maxBuffer exceeded`。
+- **P1 `--ignored -uall` 撞 8 MiB maxBuffer（阻断）**：42000 个长名 ignored 文件时该命令输出 9,065,400 字节，触发 `ERR_CHILD_PROCESS_STDIO_MAXBUFFER`，stderr 为空，detail 变成「cannot read the ignored files...: 」，所有 worker 合并 skipped、run 每次 partial。改用 `--ignored=matching`（git ≥ 2.16；四审指出这里原写 2.29 是错的）：被忽略目录只报 `dist/` 一条，实测同场景 8.7 MB → 23 字节，守卫按路径前缀匹配 + `lstat`。同时修 `git()` 的错误文本：stderr 为空串时回退 `error.message`，缓冲溢出不再渲染成空报错。新增用例：43,000 个 185 字符名的 ignored 文件，mergeAll 仍 `merged`；注入空 stderr 的 exec，断言 detail 含 `stdout maxBuffer exceeded`。
 - **P2 skipped 的收尾指引会重现覆盖**：`git stash push -u` 不含被忽略文件，照做后 merge 仍会覆盖。`mergeAll` 的 skipped detail 与收件箱都改为 `git stash push -u --all`，并明确写出「`-u` 跳过被忽略文件」或「先移走再合并」。
 - **P3 凭据只挡 force-add，不挡 `git add -A`**：无 ignore 规则时 `.env`/`id_rsa` 仍会被 `add -A` 提交。harvest 在提交前对新出现的指定凭据 basename 执行 `git reset -q --`，把路径剔出本次提交并写进 detail；已 tracked 的文件不动（其内容本来就在仓库里，撤掉暂存反而会静默丢掉 worker 的修改）。用例：`.env` + `report.txt` 同时存在时只提交 `report.txt`。
 - **P4 英文 README 与实现矛盾**：改为「声明产物没进主 checkout → 保留并 `partial`；只有未声明的构建残留（`kept-leftovers`）→ 保留但不降级、不给复制指令」。
@@ -331,7 +331,7 @@ check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the
 退出码 0
 ```
 
-PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22)`、`test (ubuntu-latest, 24)`、`test (windows-latest, 22)`、`test (windows-latest, 24)`。红队第一轮、第二轮修复后均 4/4 全绿；第三轮修复后的新 HEAD 需要重跑同一矩阵。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
+PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 22)`、`test (ubuntu-latest, 24)`、`test (windows-latest, 22)`、`test (windows-latest, 24)`。红队第一轮、第二轮、第三轮修复后均 4/4 全绿；四审通过后的新 HEAD 也跑同一矩阵。真实宿主 / 真实 CLI 的端到端路径不在 CI 覆盖范围内。
 
 ## 兼容影响
 
@@ -349,13 +349,14 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 
 ## 红队审查
 
-第一轮红队结论：**阻断，不能合并**。两条阻断与测试工程师独立复现的「worker 自提交仍丢产物」都在同一分支修复，未 merge：
+四轮复核，最终结论：**无阻断，可合并**。每一轮都在同一分支修完再推，PR 始终未 merge：
 
-- 阻断 1（被忽略同名文件静默覆盖）：已修，新增用例在主 checkout 预置内容不同的 `dist/out.txt`，断言 `skipped` 且主 checkout 字节不变、分支保留。README 里「无论是否被忽略都会拒绝合并」的旧说法已删除，改为「内容相同备份删除、内容不同 skipped」。
-- 阻断 2（kept-artifacts 失真、无收尾出口）：已修，新增三步用例（skipped → 手工合并 → 第二次 `mergeAll` 返回 `no-changes` 并释放 worktree）。
-- 自提交丢产物：已修，新增 workspace 用例（自提交被忽略产物 / 自提交 tracked 文件）与 orchestrator 端到端用例（真实 git 仓库，run `completed`、分支合并、主树拿到文件）。
-- 其余建议中的四条（scratch 与模块沙箱模型冲突、preset 降级日志在 standalone 不可见、preset 命中 CLI 名切换后端、产物大小上限）按红队要求记录为未决问题，本 PR 不扩大改动。
-- 未验证：真实 DSH 宿主与真实 CLI 下的端到端行为（本轮只用 stub、真实 git 临时仓库与真实子进程 fixture 验证）。
+1. 第一轮：**阻断**。两条阻断（被忽略同名文件静默覆盖、kept-artifacts 失真且无收尾出口）加测试工程师独立复现的「worker 自提交仍丢产物」，全部修复：新用例在主 checkout 预置内容不同的 `dist/out.txt`，断言 `skipped` 且主 checkout 字节不变、分支保留；三步用例（skipped → 手工合并 → 第二次 `mergeAll` 返回 `no-changes` 并释放 worktree）；自提交用例覆盖 workspace 与 orchestrator 端到端（run `completed`、主树拿到文件）。README 里「无论是否被忽略都会拒绝合并」的旧说法已删除。
+2. 第二轮：**B1 仍未解除**。根因是 git 对非 ASCII 路径输出 C 引号八进制转义，`changed` 侧与 `status --ignored` 侧键永不相等，中文名被忽略文件仍被覆盖。改用 NUL 分隔的 `-z` 输出后新增中文名 `dist/报告.txt` 用例。同轮 F2–F5（构建残留假 partial、force-add 带进凭据、文档与实现不符、kept-artifacts 无收尾）一并修复。
+3. 第三轮：**F1 已解除，新阻断 P1**。守卫的 `git status --ignored -uall` 在 42,000 个长名 ignored 文件时输出 9,065,400 字节，撑爆共享的 8 MiB `maxBuffer`，stderr 为空，detail 渲染成「cannot read the ignored files...: 」，所有合并 skipped、run 每次 partial。改用 `--ignored=matching`（同场景 23 字节）并按路径前缀匹配，`git()` 的错误文本在 stderr 为空时回退 `error.message`；同轮修掉 skipped 指引里的 `stash push -u`（不含被忽略文件）、凭据被 `git add -A` 暂存后仍提交、英文 README 与 `kept-leftovers` 矛盾。
+4. 第四轮：**P1 解除，无阻断，可合并**。四审新记的五条（未忽略 untracked 路径的缓冲上限、自提交分支的凭据扫描、凭据白名单误杀示例文件、git 版本门槛、`release()` 仍用 `--ignored -uall`）按优先级记为未决问题，本 PR 不再扩大改动。
+
+未验证：真实 DSH 宿主与真实 CLI 下的端到端行为（本轮只用 stub、真实 git 临时仓库与真实子进程 fixture 验证）。
 
 ## 未决问题
 
@@ -368,4 +369,12 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 7. **preset 降级日志在 standalone 不可见**（红队提出，本轮不改）：CLI 形态的降级只写进 `log`，standalone 运行时没有可读的日志出口，用户看不到「preset 没生效」。需要给 CLI 一个显式的 stderr 或 run 记录位。
 8. **preset 命中 CLI 名会切换后端**（红队提出，本轮不改）：`spec.preset` 的名字同时承担「宿主权限 preset」和「CLI 后端选择」两种语义，命中 `claude`/`codex`/`opencode` 会真的换后端。是否需要拆成两个字段，留待评估。
 9. **产物大小上限**（红队提出，本轮不改）：声明目录递归与 force-add 没有体积上限，只有 500 个文件的计数上限；大产物会进 git 对象库并长期留在仓库里，需要单独设计上限或外置存储。
+
+以下五条由红队第四轮提出，按优先级排列，本 PR 不处理：
+
+10. **N1（P2）未忽略的 untracked 路径仍撞 8 MiB 上限**：`--ignored=matching` 只解决了被忽略目录。42,000 个长名 untracked 文件时 `readStatus` 的 `git status --porcelain -z -uall` 输出 8,526,014 字节，同样溢出，`mergeAll` 全 skipped、run 永久 partial。修法：`readStatus` 改 `-unormal` + 前缀匹配，或给这类失败单独降级策略（例如只报告、按 changed 路径 `lstat` 判定）。
+11. **N2（P2）凭据剔除只覆盖插件自己创建的 commit**：worker 自行 `git add -A && git commit` 时 `.env` 已经进了分支，harvest 走「分支领先」的 committed 路径，detail 里的「kept out」与实际相反。修法：对 already-committed 的分支扫描 `SECRET_BASENAMES`，在 detail 与 attention 里明说「该分支含 .env，合并会带进主目录」。
+12. **N3（P2）凭据白名单误杀示例文件**：`.env.example`、`id_rsa.pub` 被当成机密拒掉。需要加例外：`/^\.env\.(example|sample|template|dist)$/`、`/^id_rsa\.pub$/`。
+13. **N4（P3）git 版本门槛写错**：`--ignored=matching` 实际从 2.16 起可用，不是文档里写的 2.29；README 边界段要改准，并给不支持时的可读提示（现在只会是一条 git 用法错误）。
+14. **N5（P3）`release()` 仍用 `--ignored -uall`**：大 ignored 树时它也会溢出，结果是 `kept-leftovers`、worktree 永久保留（fail-safe，不丢数据，只占磁盘）。可改用 `--ignored=matching`，代价是 detail 里只能点名目录而不是具体文件。
 
