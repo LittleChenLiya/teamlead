@@ -793,6 +793,72 @@ test('a large ignored tree does not overflow the merge guard', async () => {
   }
 })
 
+test('a large untracked tree does not overflow the merge guard', async () => {
+  // `--ignored=matching` fixed the ignored case only. With no ignore rule at
+  // all — a checkout that ran `npm install` without a `.gitignore` — the guard's
+  // own `git status --porcelain -z -uall` printed 8,526,014 bytes for 42k
+  // generated files and overflowed the same 8 MiB buffer, so every merge became
+  // an empty "skipped" and the run stayed partial. `-unormal` reports the
+  // directory once; the cap is shrunk instead of building that tree.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    // 300 names are plenty to overflow the shrunken cap (about 56 KB of status
+    // output) while staying under the Windows path limit, which the 8.7 MB
+    // fixture could not.
+    const long = 'n'.repeat(160)
+    await fsp.mkdir(path.join(repo, 'node_modules'))
+    await Promise.all(Array.from({ length: 300 }, (_, index) => fsp.writeFile(
+      path.join(repo, 'node_modules', `${long}-${String(index).padStart(5, '0')}.js`), '',
+    )))
+
+    const manager = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve(), maxBuffer: 12 * 1024 })
+    const work = await manager.prepare({ runId: 'run-big-untracked', index: 1 })
+    await fsp.writeFile(path.join(work.dir, 'notes.txt'), 'worker\n', 'utf8')
+    const harvested = await manager.harvest({ dir: work.dir, branch: work.branch, index: 1 })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+
+    const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+    assert.equal(outcomes[0].status, 'merged', outcomes[0].detail)
+    assert.equal(await fsp.readFile(path.join(repo, 'notes.txt'), 'utf8'), 'worker\n')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('an untracked directory only blocks the paths that really exist', async () => {
+  // Reporting an untracked directory once must not turn into "the whole
+  // directory is in the way": a branch that adds a new file inside it is fine,
+  // while one that overwrites an untracked file is not.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    await fsp.mkdir(path.join(repo, 'generated'))
+    await fsp.writeFile(path.join(repo, 'generated', 'keep.txt'), 'user copy\n', 'utf8')
+    const manager = managerFor(repo)
+
+    const clash = await manager.prepare({ runId: 'run-untracked', index: 1 })
+    await fsp.mkdir(path.join(clash.dir, 'generated'))
+    await fsp.writeFile(path.join(clash.dir, 'generated', 'keep.txt'), 'branch copy\n', 'utf8')
+    assert.equal((await manager.harvest({ dir: clash.dir, branch: clash.branch, index: 1 })).status, 'committed')
+
+    const fresh = await manager.prepare({ runId: 'run-untracked', index: 2 })
+    await fsp.mkdir(path.join(fresh.dir, 'generated'))
+    await fsp.writeFile(path.join(fresh.dir, 'generated', 'fresh.txt'), 'branch copy\n', 'utf8')
+    assert.equal((await manager.harvest({ dir: fresh.dir, branch: fresh.branch, index: 2 })).status, 'committed')
+
+    const outcomes = await manager.mergeAll([
+      { index: 1, dir: clash.dir, branch: clash.branch },
+      { index: 2, dir: fresh.dir, branch: fresh.branch },
+    ])
+    assert.equal(outcomes[0].status, 'skipped', outcomes[0].detail)
+    assert.deepEqual(outcomes[0].files, ['generated/keep.txt'])
+    assert.equal(await fsp.readFile(path.join(repo, 'generated', 'keep.txt'), 'utf8'), 'user copy\n')
+    assert.equal(outcomes[1].status, 'merged', outcomes[1].detail)
+    assert.equal(await fsp.readFile(path.join(repo, 'generated', 'fresh.txt'), 'utf8'), 'branch copy\n')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
 test('a worker commit holding a credential file is refused instead of merged', async () => {
   // The harvest filter only sees files it stages itself. A worker that runs
   // `git add -A && git commit` puts `.env` on the branch before harvest looks,
