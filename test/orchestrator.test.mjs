@@ -3597,6 +3597,96 @@ test('a worker that never finished keeps its checkout visible instead of disappe
   assert.equal(finished.workspace.merges.filter(merge => merge.status === 'merged').length, 1)
 })
 
+test('a harvest that reports no changes cannot release a checkout holding the declared artifact', async () => {
+  const base = await tempDir()
+  const dir = await tempDir()
+  const workspace = diskWorkspace(base, dir)
+  const harvested = []
+  // The stub is the point: even a harvest that insists "no changes" must not be
+  // trusted with a checkout that still holds a declared file. Releasing it
+  // would delete the only copy.
+  workspace.harvest = async spec => {
+    harvested.push(spec)
+    return {
+      status: 'no-changes', files: [], commit: null, detail: null,
+      declared: ['out.txt'], declaredPresent: 1,
+    }
+  }
+  const released = []
+  workspace.release = async spec => { released.push(spec) }
+  const spawner = deliverableSpawner(async () => {
+    await fsp.writeFile(path.join(dir, 'out.txt'), 'kept on disk\n', 'utf8')
+  })
+  const { orchestrator } = orchestratorWith({
+    spawner,
+    workspace,
+    config: { workspaceIsolation: true, attempts: 1 },
+  })
+
+  const run = await orchestrator.start({ goal: 'keep the declared file', parentSessionId: parent.id, parent })
+  const finished = await orchestrator.status(run.id, 10)
+
+  assert.equal(released.length, 0, 'the checkout must not be released while the declared file exists')
+  // The declared paths travel with the harvest request, otherwise it has
+  // nothing to look for on disk.
+  assert.deepEqual(harvested[0].artifacts, ['out.txt'])
+  assert.equal(finished.subtasks[0].workspace.status, 'kept-artifacts')
+  assert.match(finished.subtasks[0].workspace.detail, /declared artifact/)
+  const kept = finished.workspace.merges.find(merge => merge.index === 1)
+  assert.equal(kept.status, 'kept-artifacts')
+  assert.deepEqual(kept.files, ['out.txt'])
+  assert.equal(kept.dir, dir)
+  // A file the user cannot find in the target directory is not a completion.
+  assert.equal(finished.status, 'partial')
+  assert.match(finished.error, /not merged/)
+  assert.ok((finished.attention?.items ?? []).some(item => item.source === 'workspace-merge'))
+})
+
+test('the aggregator and the acceptance judge run in a run-scoped scratch directory', async () => {
+  const stateDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-state-'))
+  const store = createStore(stateDir)
+  await store.init()
+  try {
+    const spawner = makeSpawner(async spec => {
+      if (spec.label === '超级智能体-规划') {
+        return completed(JSON.stringify({ subtasks: [{ title: 'A', prompt: 'do A' }, { title: 'B', prompt: 'do B' }] }))
+      }
+      if (spec.label === '超级智能体-验收') {
+        return completed(JSON.stringify({ achieved: true, failed: [], next: null }))
+      }
+      if (spec.label === '超级智能体-汇总') return completed('report')
+      return completed('done')
+    })
+    const { orchestrator } = orchestratorWith({ store, spawner, config: { reviewerEnabled: false } })
+
+    const run = await orchestrator.start({
+      goal: 'two jobs, one report',
+      parentSessionId: parent.id,
+      parent,
+      goalMode: { acceptance: [{ id: 'a1', text: '两项都完成' }], maxRounds: 1 },
+    })
+    const finished = await orchestrator.status(run.id, 20)
+    assert.equal(finished.status, 'completed')
+
+    const summary = spawner.calls.find(call => call.label === '超级智能体-汇总')
+    const judge = spawner.calls.find(call => call.label === '超级智能体-验收')
+    assert.ok(summary && judge, 'both read-only children must have run')
+    assert.equal(summary.cwd, path.join(stateDir, 'runs', run.id, 'scratch', 'aggregator'))
+    assert.equal(judge.cwd, path.join(stateDir, 'runs', run.id, 'scratch', 'verifier'))
+    for (const dir of [summary.cwd, judge.cwd]) {
+      assert.equal((await fsp.stat(dir)).isDirectory(), true)
+      // A state directory inside a repository must not leak these files.
+      assert.match(await fsp.readFile(path.join(dir, '.gitignore'), 'utf8'), /^\*$/m)
+    }
+    // The known gap is recorded in the same test: the planner is still not
+    // isolated, and this run says so rather than implying otherwise.
+    const planner = spawner.calls.find(call => call.label === '超级智能体-规划')
+    assert.equal(planner.cwd, null)
+  } finally {
+    await fsp.rm(stateDir, { recursive: true, force: true })
+  }
+})
+
 test('planner assumptions and unresolved questions reach the run and the worker', async () => {
   const { spawnChild, calls } = makeSpawner(async spec => {
     if (spec.label === '超级智能体-规划') {

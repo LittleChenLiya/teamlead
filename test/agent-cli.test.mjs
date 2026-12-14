@@ -15,6 +15,7 @@ import {
   parseClaudeJson,
   parseEnvAssignments,
   parseOpencodeJson,
+  presetBackend,
   resolveAgentPreset,
   usageOf,
 } from '../lib/agent-cli.js'
@@ -182,6 +183,43 @@ test('an env patch reaches the child and stays out of this process', async () =>
   assert.equal(seen.env, 'relay-ok')
   assert.equal(process.env.TEAMLEAD_TEST_ENV, undefined)
 })
+
+test('a host preset the CLI cannot express degrades instead of failing the child', async () => {
+  const logs = []
+  const agent = fakeCli({ log: message => logs.push(message) })
+  // `planner` is the plugin's default planner preset: a host narrows the tools
+  // of that child, and a CLI has no per-call equivalent. Failing here would
+  // fail the whole run over a configuration detail.
+  const first = await (await agent.spawnChild({ label: 'planner', prompt: 'x', preset: 'planner' })).result
+  assert.equal(first.stopReason, 'completed')
+  assert.match(logs.join('\n'), /preset "planner" has no CLI equivalent/)
+  assert.match(logs.join('\n'), /only its working directory bounds/)
+  // Reported once per backend, not once per child.
+  await (await agent.spawnChild({ label: 'planner', prompt: 'x', preset: 'planner' })).result
+  assert.equal(logs.filter(line => /has no CLI equivalent/.test(line)).length, 1)
+})
+
+test('a preset that names a CLI backend is honoured instead of ignored', async () => {
+  const echo = {
+    name: 'echo',
+    command: process.execPath,
+    args: [echoFixture],
+    stdin: true,
+    shellOnWindows: false,
+    parse: parseAgentOutput,
+  }
+  const agent = fakeCli({ presets: { echo } })
+  const result = await (await agent.spawnChild({ label: 'w1', prompt: '走另一个后端', preset: ' echo ' })).result
+  assert.equal(result.stopReason, 'completed')
+  const seen = JSON.parse(result.output[0].text)
+  assert.equal(seen.prompt, '走另一个后端')
+  assert.deepEqual(seen.args, ['-'], 'the child ran the requested backend, not the configured one')
+  // An unknown name cannot be expressed and is not guessed into a command.
+  assert.equal(presetBackend('planner'), null)
+  assert.equal(presetBackend(''), null)
+  assert.equal(presetBackend('codex').name, 'codex')
+})
+
 
 test('opencode events become one answer and a summed usage record', () => {
   const stdout = [

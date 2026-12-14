@@ -348,6 +348,12 @@ was lost. Resolve with: git -C "/home/me/projects/api" merge superagent/20261115
 - 该合并时主 checkout 还有未提交的改动——所有分支都不合并，因为往脏树上合并会把你的改动和 worker 的混在一起，中止时还会恢复成错误的状态；
 - 合并之前 run 被取消或撞上了 deadline——分支保留，resume 会复用同一批 worktree。
 
+**声明的产物与释放门禁。** `git status` 看不见被忽略的路径。如果一个子任务声明了 `dist/out.txt`，而仓库 `.gitignore` 里有 `dist/`，worker 写完这个文件后 checkout 看起来是干净的——旧版本据此判断「没有改动」，删掉 worktree，主 checkout 里什么也没有，run 仍报 `completed`。现在声明的路径会随 harvest 一起传下去：每个路径先确认在 checkout 内，再 `stat`，存在的文件计入本次改动；提交时先 `git add -A`，再对这些声明路径执行 `git add -f --`。副作用要说清楚：**被忽略的产物经 force-add 后会变成 tracked 文件**，主 checkout 的合并面也因此变大——如果主 checkout 里已经有同名文件（无论是否被忽略）挡在合并路径上，git 会拒绝合并，这条分支按冲突保留，而不是被覆盖。
+
+释放门禁同一处收紧：只有「harvest 结果为空、文件列表为空、声明产物为 0」时才删除 worktree 和分支。其它情况——包括 harvest 失败、声明产物仍在 checkout 里、分支没有自己的提交但 worktree 里有产物——一律保留，状态记为 `kept-artifacts` 并在 `superagent_status` 里显示「保留了声明产物但未合并」，run 跟着降级为 `partial`，收件箱写明分支在哪、怎么手工收尾。这一条和第 3 轮修复一起生效，避免「文件在磁盘上，但用户拿不到」。
+
+**隔离范围：只有 worker。** worktree 是给执行子任务准备的边界，不是整个 run 的沙箱。planner、aggregator、verifier（验收 judge）和 reviewer 都不在 worktree 里运行：aggregator 与 verifier 现在带一个 run 专属的 scratch 目录（`<stateDir>/runs/<id>/scratch/<role>`，自带 `.gitignore`）作为 cwd，只读约束仍然依赖 preset；CLI 形态（`teamlead run --backend ...`）没有宿主的 preset 机制，声明的 preset 只在名字对应另一个 CLI 后端时生效，其它情况安全降级并记一行日志——这时只有 cwd 约束能拦住写入，不能当成只读。**planner 目前仍未隔离**，它和会话共享 cwd；这是已知缺口，`superagent_status` 每次都会打印「隔离范围仅限 worker」，不会把 worker 的隔离说成整个 run 的隔离。
+
 **基准目录。** 隔离默认以当前会话所在目录为准（`workspaceBase: "session"`），也就是沙箱边界、声明的交付物和合并目标都指向的那个目录；`workspaceRoot` 只有在指向同一目录时才生效，不一致时 `superagent_status` 会打印 `workspace warning` 并说明用了哪个目录，而不是默默在另一个项目里隔离。`workspaceBase: "config"` 恢复旧行为，始终使用 `workspaceRoot`。
 
 **无法隔离时（本地 provider）。** 如果基准目录不是 git 工作树、`PATH` 里没有 git，或者仓库还没有任何提交，run 不会失败。它退回共享目录（也就是旧行为），并且 `superagent_status` 和通知都会说明。`workspaceProvider: host` 改查宿主 worktree 与 workingDirectory 服务，缺服务时同样共享目录并说明原因，但不会静默使用本地 provider：

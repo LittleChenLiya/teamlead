@@ -188,6 +188,157 @@ test('a worker that changed nothing is reported and its checkout is dropped', as
   assert.deepEqual(harvested.files, [])
 })
 
+test('a declared artifact under an ignored directory is committed and merged instead of dropped', async () => {
+  // The defect: `dist/` is ignored, so the worker's file never appears in
+  // `git status`, the checkout looks empty, and releasing it deleted the only
+  // copy. The declaration is what makes the file visible here.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-ignored', index: 1 })
+  const body = 'x'.repeat(87)
+  await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), body, 'utf8')
+
+  // The starting point of the bug: git genuinely reports nothing.
+  assert.equal((await git(work.dir, ['status', '--porcelain'])).trim(), '')
+
+  const harvested = await manager.harvest({
+    dir: work.dir,
+    branch: work.branch,
+    index: 1,
+    artifacts: ['dist/out.txt'],
+  })
+  assert.equal(harvested.status, 'committed', harvested.detail)
+  assert.deepEqual(harvested.files, ['dist/out.txt'])
+  assert.deepEqual(harvested.declared, ['dist/out.txt'])
+  assert.match(harvested.detail, /--force/)
+  // The declaration is what turns the ignored path into a tracked file.
+  assert.equal((await git(work.dir, ['ls-files', '--', 'dist/out.txt'])).trim(), 'dist/out.txt')
+
+  const outcomes = await manager.mergeAll([{
+    index: 1,
+    dir: work.dir,
+    branch: work.branch,
+    artifacts: ['dist/out.txt'],
+  }])
+  assert.equal(outcomes[0].status, 'merged')
+  assert.equal((await fsp.stat(path.join(repo, 'dist', 'out.txt'))).size, 87)
+  assert.equal(await fsp.readFile(path.join(repo, 'dist', 'out.txt'), 'utf8'), body)
+  assert.equal((await git(repo, ['ls-files', '--', 'dist/out.txt'])).trim(), 'dist/out.txt')
+})
+
+test('a binary declared artifact keeps its bytes and its blob hash across the merge', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'build/\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-binary', index: 1 })
+  const bytes = Buffer.from([0x00, 0x01, 0x02, 0x0a, 0x0d, 0xff, 0xfe, 0x80, 0x00, 0x7f])
+  await fsp.mkdir(path.join(work.dir, 'build'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'build', 'blob.bin'), bytes)
+
+  const harvested = await manager.harvest({
+    dir: work.dir,
+    branch: work.branch,
+    index: 1,
+    // The plan declares the kind; harvest only needs the path.
+    artifacts: [{ path: 'build/blob.bin', kind: 'binary' }],
+  })
+  assert.equal(harvested.status, 'committed', harvested.detail)
+  const branchHash = (await git(work.dir, ['rev-parse', `${work.branch}:build/blob.bin`])).trim()
+
+  const outcomes = await manager.mergeAll([{
+    index: 1,
+    dir: work.dir,
+    branch: work.branch,
+    artifacts: [{ path: 'build/blob.bin', kind: 'binary' }],
+  }])
+  assert.equal(outcomes[0].status, 'merged')
+  const merged = await fsp.readFile(path.join(repo, 'build', 'blob.bin'))
+  assert.deepEqual(merged, bytes)
+  assert.equal((await git(repo, ['hash-object', '--', 'build/blob.bin'])).trim(), branchHash)
+})
+
+test('two worktrees writing the same ignored path conflict instead of overwriting', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  const manager = managerFor(repo)
+  const one = await manager.prepare({ runId: 'run-same', index: 1 })
+  const two = await manager.prepare({ runId: 'run-same', index: 2 })
+  for (const [work, index, body] of [[one, 1, 'first side\n'], [two, 2, 'second side\n']]) {
+    await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+    await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), body, 'utf8')
+    const harvested = await manager.harvest({ dir: work.dir, branch: work.branch, index, artifacts: ['dist/out.txt'] })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+  }
+
+  const outcomes = await manager.mergeAll([
+    { index: 1, dir: one.dir, branch: one.branch, artifacts: ['dist/out.txt'] },
+    { index: 2, dir: two.dir, branch: two.branch, artifacts: ['dist/out.txt'] },
+  ])
+  assert.equal(outcomes[0].status, 'merged')
+  assert.equal(outcomes[1].status, 'conflict')
+  assert.deepEqual(outcomes[1].files, ['dist/out.txt'])
+  // The main checkout holds the side that merged first, and nothing half-merged.
+  assert.equal(await fsp.readFile(path.join(repo, 'dist', 'out.txt'), 'utf8'), 'first side\n')
+  assert.equal((await git(repo, ['status', '--porcelain'])).trim(), '')
+  // The losing side survives as a branch plus its checkout.
+  assert.equal(normalize(outcomes[1].dir), normalize(two.dir))
+  assert.match(await git(repo, ['branch', '--list', two.branch]), /superagent\/run-same-w2$/m)
+  assert.equal(await fsp.readFile(path.join(two.dir, 'dist', 'out.txt'), 'utf8'), 'second side\n')
+})
+
+test('a branch with no commit keeps a declared artifact instead of releasing it', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-keep', index: 1 })
+  await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), 'kept\n', 'utf8')
+
+  // Nothing was committed, so the branch equals HEAD; the file lives only in
+  // the checkout and deleting the checkout would delete the deliverable.
+  const outcomes = await manager.mergeAll([{
+    index: 1,
+    dir: work.dir,
+    branch: work.branch,
+    artifacts: ['dist/out.txt'],
+  }])
+  assert.equal(outcomes[0].status, 'kept-artifacts')
+  assert.deepEqual(outcomes[0].files, ['dist/out.txt'])
+  assert.match(outcomes[0].detail, /no commit of its own/)
+  assert.equal(normalize(outcomes[0].dir), normalize(work.dir))
+  assert.equal(await fsp.readFile(path.join(work.dir, 'dist', 'out.txt'), 'utf8'), 'kept\n')
+  // Nothing reached the main checkout, which is exactly what the row says.
+  await assert.rejects(fsp.stat(path.join(repo, 'dist', 'out.txt')))
+})
+
+test('a branch with no commit and no declared artifact is recorded as no-changes', async () => {
+  const repo = await makeRepo()
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-empty', index: 1 })
+  const outcomes = await manager.mergeAll([{ index: 1, dir: work.dir, branch: work.branch }])
+  assert.equal(outcomes[0].status, 'no-changes')
+  assert.equal(outcomes[0].dir, null)
+  // An empty checkout is debris, so it is dropped exactly as before.
+  const worktrees = await git(repo, ['worktree', 'list', '--porcelain'])
+  assert.equal(normalize(worktrees).includes(normalize(path.resolve(work.dir))), false)
+})
+
+test('a declared file that is already tracked and unchanged is no-changes, not a failure', async () => {
+  // A worker can declare a file that already ships in the repository and then
+  // write nothing. Counting the declaration as a change would make the commit
+  // fail ("nothing to commit") and keep a worktree for a no-op.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-same-bytes', index: 1 })
+  const harvested = await manager.harvest({
+    dir: work.dir,
+    branch: work.branch,
+    index: 1,
+    artifacts: ['notes.txt'],
+  })
+  assert.equal(harvested.status, 'no-changes')
+  assert.deepEqual(harvested.files, [])
+  assert.equal(harvested.declaredPresent, 0)
+})
+
 test('a conflicting edit is exposed with its files and the main checkout is restored', async () => {
   const repo = await makeRepo()
   const manager = managerFor(repo)
@@ -270,10 +421,14 @@ test('describeWorkspace turns merge outcomes into lines a user can act on', () =
       { index: 2, status: 'no-changes' },
       { index: 3, status: 'conflict', branch: 'superagent/r-w3', dir: 'C:\\state\\workspaces\\r\\w3', files: ['a.js', 'b.js'] },
       { index: 4, status: 'skipped', branch: 'superagent/r-w4', detail: 'the main working directory has uncommitted changes' },
+      { index: 5, status: 'kept-artifacts', branch: 'superagent/r-w5', dir: 'C:\\state\\workspaces\\r\\w5', files: ['dist/out.txt'] },
     ],
   })
   const text = lines.join('\n')
   assert.match(text, /each worker ran in its own git worktree/)
+  // The scope is stated on every isolated run: a worktree is a worker
+  // boundary, and the other children of the run are not inside it.
+  assert.match(text, /隔离范围仅限 worker/)
   assert.match(text, /\[1\] merged back/)
   assert.match(text, /\[2\] changed no files/)
   assert.match(text, /workspace conflict: \[3\] a\.js, b\.js/)
@@ -282,6 +437,10 @@ test('describeWorkspace turns merge outcomes into lines a user can act on', () =
   // A held-back merge is still finishable by hand, so the line says how.
   assert.match(text, /branch superagent\/r-w4 kept/)
   assert.match(text, /Finish with: git -C "C:\\repo" merge --no-ff superagent\/r-w4/)
+  // A declared artifact that never left its checkout gets its own sentence:
+  // "changed no files" would be a lie about a file that exists on disk.
+  assert.match(text, /\[5\] 保留了声明产物但未合并 — dist\/out\.txt/)
+  assert.match(text, /git -C "C:\\repo" merge --no-ff superagent\/r-w5/)
 })
 
 test('describeWorkspace repeats a workspace base warning instead of hiding it', () => {
