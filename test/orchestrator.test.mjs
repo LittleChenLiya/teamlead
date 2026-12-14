@@ -1412,6 +1412,39 @@ test('resume keeps completed subtasks and retries the failed one', async () => {
   assert.equal((await store.read(run.id)).status, 'completed')
 })
 
+test('a declared permission scope is persisted and survives a resume', async () => {
+  const readOnly = { deny: ['write', 'execute'] }
+  const seen = []
+  let failSecond = true
+  const store = memoryStore()
+  const spawner = makeSpawner(async spec => {
+    seen.push(spec.executionContract ?? null)
+    if (spec.label === '超级智能体-规划') {
+      return completed(JSON.stringify({ subtasks: [{ title: 'A', prompt: 'do A' }, { title: 'B', prompt: 'do B' }] }))
+    }
+    if (spec.label === '超级智能体-执行-2' && failSecond) return failed()
+    return completed(`ok ${spec.label}`)
+  })
+  const { orchestrator } = orchestratorWith({ store, spawner, config: { maxParallel: 2 } })
+  const run = await orchestrator.start({
+    goal: 'work started by an external message', parentSessionId: parent.id, parent,
+    origin: { kind: 'router', routed: true, requestId: 'source-request-1' }, permissionScope: readOnly,
+  })
+  assert.deepEqual((await store.read(run.id)).executionContract.permissionScope, readOnly,
+    'the contract is part of the persisted run')
+  assert.equal((await orchestrator.status(run.id, 10)).status, 'partial')
+
+  failSecond = false
+  await orchestrator.resume(run.id, parent)
+  assert.equal((await orchestrator.status(run.id, 10)).status, 'completed')
+  const resumed = await store.read(run.id)
+  assert.deepEqual(resumed.executionContract.permissionScope, readOnly, 'a resume must not widen the contract')
+  assert.ok(seen.length > 0)
+  for (const contract of seen) {
+    assert.deepEqual(contract.permissionScope, readOnly, 'every child spawned under this run keeps the scope')
+  }
+})
+
 test('two concurrent resumes schedule the run only once', async () => {
   const store = memoryStore()
   await store.write(interruptedRun())

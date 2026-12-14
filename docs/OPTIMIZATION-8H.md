@@ -1,3 +1,7 @@
+# 8 小时优化记录
+
+按轮次记录，每轮独立可回滚。PROGRESS、DONE、GAPS 是过程记录，不是规格。
+
 # 第 1 轮改动记录：发布链路加 tag 前校验
 
 - 开始：2026-12-15 00:08:41 CST
@@ -141,11 +145,94 @@ check-release: 1 version mismatch(es)
 3. 发布收尾自动化：把 `CHANGELOG.md` 与 `plugin-index.json` 的条目从 package 版本生成或追加，减少两处手写漂移。
 4. `check-release` 再扩两项：`plugin-index.json` 的 `engines.dsh` 范围与 `package.json#engines.dsh` 一致、`server.json#name` 与 `package.json#mcpName` 一致。
 
+
+## 第 2 轮：入站飞书通道的身份边界（P0 安全修复）
+
+- 分支：`sprint/round2-feishu-authz`，基于 `main` 5ce7c4d（rebase 后）
+- 开始：2026-12-15T00:40:33+08:00
+- 结束：2026-12-15T00:58:29+08:00
+
+### 红队已确认的现状
+
+- `authorizationFor(event, binding, data)` 不引用 event：只校验绑定存在/撤销、project 白名单、taskId/autoStart、task/phase、allowFollowup。
+- `bind()` 只落 source/instanceId/objectId/project/taskId/phaseId/allowFollowup/intent/autoStart；`putBinding` 是 merge 语义。
+- 复现：陌生 openId 命中 `autoStart: true` 绑定 → `router.submit({intent:'task'})` → `executeRoute` → `orchestrator.start`，permissionScope 为空。
+- 同源问题：`chat_type` 提取但不判定；绑定粒度是 root 消息，同线程任何人都能触发；GitHub `issue_comment` 与 issue 共用 objectId，`sender.login` 不参与判定；token-only 模式无签名，`sender.open_id` 是请求体可写字段。
+
+### 并行分析项
+
+1. 授权顺序：把身份判定放到任何工作清单查询之前，避免用「任务不存在」泄露对象存在性。
+2. 绑定数据模型：新增 `actors`、`chatTypes`、`allowWrite` 三个字段，默认空/关，写入时总是显式落盘，不依赖 merge 继承。
+3. 写权限：IM 来源的 run 默认只读，`allowWrite: true` 才放开；权限要落进 run/goal 的执行契约，resume 后仍然生效。
+4. token-only 模式：允许列表不可信，直接拒绝创建绑定并给明确原因。
+5. 测试归类：区分「需要授权才能派工」的正向用例与「必须被拒绝」的负向用例。
+
+### 改动
+
+- `lib/sources/ingress.js`
+  - 新增 `actors`（string[]，默认 `[]`）、`chatTypes`（string[]，默认 `[]`，仅飞书，取值 `p2p`/`group`）、`allowWrite`（boolean，默认 `false`）三个绑定字段，无 `*` 通配。
+  - `authorizationFor` 判定顺序：绑定存在 → 已撤销 → project 白名单 → actors（缺失/空 → 拒绝）→ chatTypes（缺失/空 → 拒绝，仅飞书）→ taskId/autoStart → task/phase → allowFollowup。拒绝原因稳定可测：`绑定未配置允许的发起人`、`发起人不在允许列表`、`绑定未配置允许的会话类型`、`会话类型不在允许范围`。
+  - 身份取值：飞书 `sender.open_id`，GitHub `sender.login`；缺失即拒绝。
+  - `bind()`：`autoStart: true` 且 `actors` 为空直接报错；actors 做 trim、单条 ≤120 字符、≤50 项、去重，非法值整条拒绝；chatTypes 只接受 `p2p`/`group`；重新绑定省略字段写入空列表，不继承旧值。
+  - token-only 飞书（无 `encryptKey`）拒绝创建绑定，原因写明请求体里的发起人标识无法验证。
+  - 派工时给 router 的来源上下文补 `writePolicy`（`write`/`deny`）。
+- `lib/router.js`：`cleanSource` 增加有界字符串 `writePolicy`（非 `write` 一律按 `deny`），`processCommand` 把来源命令的 `writePolicy` 透传给执行层。
+- `lib/index.js`：`executeRoute` 在 `writePolicy === 'deny'` 时给 `orchestrator.start`（direct）和 `createGoal`（planned）传 `permissionScope: { deny: ['write', 'execute'] }`，由引擎写入 run/goal 的执行契约；本地子代理的契约另外 deny `superagent_*`。仅权限透传与收紧，未改业务逻辑。
+
+### 红队复核第 1 轮后补的修复
+
+- 阻断项：签字模式建的绑定在实例去掉 `encryptKey` 后仍存活，而无签名请求的 `sender.open_id` 由调用方书写，可用 verification token 冒用允许列表里的身份派工。现在 `authorizationFor` 对飞书增加前置判定：实例没有 `encryptKey` → `unauthorized`，理由固定为「来源未启用签名，无法验证发起人」；恢复签名后同一绑定重新可用。
+- 本地执行契约补 deny `superagent_*`（`childContract`），与远端 worker 的 `toolScope` 对齐：受限子代理不能再起一个没有 scope 的 run 绕过只读。`guard` 的契约判定支持 `prefix*` 形式的工具族拒绝。
+- `actors` 显式拒绝 `*`，避免被读成通配。
+- `direct` 路径的 `permissionScope` 补用例（`test/feishu-outbound.test.mjs`：source 命令的 direct 决策 → run 契约仍为 `{ deny: ['write', 'execute'] }`）。
+
+### 兼容影响
+
+- 旧绑定（没有 actors/chatTypes）升级后不再自动触发，事件落为 `unauthorized`，需要重新绑定并填 actors。
+- IM 来源默认只读：需要写工作区或执行命令时，绑定必须显式 `allowWrite: true`。
+- token-only 飞书模式不能创建绑定，已有绑定在实例降级为 token-only 后也不再授权；出站回执类集成需配置 `encryptKey`。
+- 控制台/看板的绑定表单还没有 actors 输入（见未决问题），此时通过 API 建绑定会得到空允许列表，事件被拒。
+- 来源事件触发的自动化规则也会带上 `writePolicy`，因此升级后这些 run 默认只读；需要写权限时同样通过绑定 `allowWrite: true` 放开。
+
+### 验证
+
+- 新增测试见 `test/sources.test.mjs`（授权边界、旧数据、陌生人、bind 校验、writePolicy 透传、签名降级）、`test/orchestrator.test.mjs`（权限契约持久化与 resume）、`test/feishu-outbound.test.mjs`（IM 来源目标任务的 read-only 契约、direct 路径）、`test/guard.test.mjs`（`superagent_*` 工具族拒绝）。
+- 并行分析项对应的测试：授权顺序（陌生人先于任务查询被拒）、默认拒绝（缺 actors/chatTypes 旧数据）、写权限收敛（source run 的 deny 与 resume 后仍在）、token-only（绑定创建被拒、签名降级后既有绑定失效）。
+- `npm run check`：1580 个用例全部通过（rebase 后基线 1571 + 本轮新增 9），`check-pack` 通过（127 个文件在包内，93 个可达）。
+
+### 红队审查
+
+第 1 轮复核：不可合并（1 个阻断 + 若干建议），已按上节修复。第 2 轮复核：**阻断已解除，可以合并**。
+
+复核方式：
+
+- 重跑签名降级复现：签名实例建绑定 → 同 store 换 token-only → 无签名请求冒用允许 actor，确认不派工、事件为 `unauthorized`、理由为「来源未启用签名，无法验证发起人」。
+- automation 绕过探测：来源触发的自动化走 `router.submit({ origin: 'source' })`，确认继承绑定的 `writePolicy`，不能借自动化绕过只读。
+- `superagent_*` 覆盖：本地受限子代理无法再起一个没有 scope 的 run。
+- 全量 1580 用例与 CI 四个 job（ubuntu/windows × Node 22/24）通过。
+
+残余问题（后续处理，不阻塞合并）：
+
+- P2-1：token-only 期间停在 `retrying` 的事件，在恢复签名后会被恢复扫描重投并派工；是否在降级时把待重试事件一并终态化，需要单独决定。
+- P2-2：控制台/看板的绑定按钮仍会造出空允许列表的绑定，事件全部被拒，需要前端补 actors 输入。
+- P3-1：`eventActor` 可能返回 `*`（平台侧异常身份），当前会落到拒绝，但拒绝理由与「不在允许列表」不区分。
+- P3-2：`prefix*` 形式的 deny 只对规范化短名生效，带命名空间的全名可能不命中。
+
+### 未决问题
+
+1. P2-1：token-only 期间的 `retrying` 事件在恢复签名后会被重投；需要决定降级时是否把待重试事件一并终态化。
+2. P2-2：控制台/看板 `sourceBind` 未提供 actors/chatTypes 输入，UI 建出的绑定为空允许列表，事件全部被拒；需要在前端补输入并走同一套校验。
+3. P3-1：`eventActor` 对异常身份（如 `*`）只做拒绝，理由未单独区分。
+4. P3-2：`prefix*` 工具族拒绝只匹配规范化短名，带命名空间的工具全名需要再确认。
+5. GitHub 绑定未使用 chatTypes（无对应概念），只按 actor 判定；issue 与 issue_comment 共用 objectId 的粒度问题本轮不改，评论者身份已纳入 actors 判定。
+6. 来源触发的自动化规则走 `router.submit({ origin: 'source' })`，会继承绑定的 `writePolicy`，升级后默认只读；规则自身无法单独放开，只能由 `allowWrite: true` 的绑定触发。
+7. 绑定粒度为 root 消息/issue 对象，同线程任何人仍可让事件进入登记，只是不再越过身份允许列表。
+
 # 第 3 轮改动记录：worktree 中被忽略的声明产物静默丢失
 
 - 开始：2026-12-15 01:57:20 CST
-- 结束：2026-12-15 02:07:17 CST（`npm run check` 一次 143s，共跑两轮）
-- 分支：`sprint/round3-worktree-artifacts`，基线 `5ce7c4d`（main）
+- 结束：2026-12-15 02:19:51 CST（`npm run check` 三次，含合并 #24 后一次 147s）
+- 分支：`sprint/round3-worktree-artifacts`，基线 `5ce7c4d`（main）；#24 合入后另把 main `b5aca3d` 并入本分支（只有本文件尾部的记录段冲突，两侧都保留）
 - PR：[#26](https://github.com/LittleChenLiya/teamlead/pull/26)
 
 ## 起点问题（由测试工程师只读复现，结论直接采信）
@@ -193,7 +280,7 @@ check-release: 1 version mismatch(es)
 
 ## 测试
 
-新增 10 个用例（`npm test` 共 1581，基线 1571）：
+新增 10 个用例（`npm test` 共 1590，基线 1580 = #24 合入后的 main）：
 
 - `test/workspace.test.mjs`（6）：忽略目录产物 worktree → committed → merge 后主树有 87 字节文件且被 tracked；二进制声明产物（`kind: binary`）合并前后 git blob hash 一致、字节相等；两个 worktree 写同一被忽略路径 → `merged` + `conflict`，冲突分支与 worktree 保留、主树等于先合并方；分支无提交但 worktree 有声明产物 → `kept-artifacts` 且不释放；分支无提交且无声明产物 → `no-changes` 并释放；声明文件已被 tracked 且未改 → `no-changes` 而不是提交失败。
 - `test/orchestrator.test.mjs`（2）：stub 用例——`harvest` 返回 `no-changes` 但 `declaredPresent: 1` 时 `released.length === 0`、`subtask.workspace.status === 'kept-artifacts'`、`workspace.merges` 有行、run `partial`；aggregator 与 verifier 的 cwd 是 `<stateDir>/runs/<id>/scratch/<role>`，目录存在且带 `.gitignore`，同时断言 planner 的 cwd 仍为 null（记录未隔离事实）。
@@ -206,10 +293,10 @@ check-release: 1 version mismatch(es)
 ```
 $ npm run check
 > node --test --test-concurrency=2 "test/*.test.mjs"
-# tests 1581
-# pass 1581
+# tests 1590
+# pass 1590
 # fail 0
-# duration_ms 143524.735612
+# duration_ms 147493.274383
 
 > node scripts/check-pack.mjs
 check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the entry points are shipped
@@ -243,3 +330,4 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job 全绿：`test (ubuntu-la
 3. **reviewer 可写且跑在 verify 之前**：cwd 是 worker 的 checkout，写坏的是待合并分支而不是主树，但本轮没有改它的顺序或权限。
 4. **force-add 的长期代价**：生成物进仓库会让 `git status` 长期看到这些文件；是否改成「合并时复制产物但不提交」需要单独评估（会失去 git 的三方合并能力）。
 5. **`kept-artifacts` 没有自动清理**：run 结束后这些 worktree 需要人工合并或删除，后续可以考虑在 `resume` / `prune` 里给出清理路径。
+
