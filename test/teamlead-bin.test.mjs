@@ -112,11 +112,22 @@ test('teamlead demo starts the built-in read-only run and links the project', as
     '--state-dir', stateDir,
     '--cwd', workspace,
     '--wait', '120',
-  ]).done
+  ], { env: { ...process.env, TEAMLEAD_TIPS: '1', TEAMLEAD_LANG: 'en-US' } }).done
   assert.equal(result.code, 0, result.stderr)
   assert.match(result.stderr, /已开始 \d{8}T\d{6}-[a-z0-9]+/)
   assert.match(result.stdout, /子任务已经执行/u)
   assert.match(result.stdout, /https:\/\/github\.com\/LittleChenLiya\/teamlead/)
+
+  // The ask is once per state directory, not once per run.
+  const again = await startBin('teamlead.js', [
+    'demo',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+  ], { env: { ...process.env, TEAMLEAD_TIPS: '1', TEAMLEAD_LANG: 'en-US' } }).done
+  assert.equal(again.code, 0, again.stderr)
+  assert.doesNotMatch(again.stdout, /star helps/)
 })
 
 test('teamlead-mcp answers a session and finishes a run over stdio', async t => {

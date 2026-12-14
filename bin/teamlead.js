@@ -7,6 +7,7 @@
  * and run state lives under `~/.teamlead/state` unless you point it elsewhere.
  */
 import { spawnSync } from 'node:child_process'
+import { access, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -82,6 +83,42 @@ function demoLanguage(env) {
     return 'en'
   }
 }
+const STAR_URL = 'https://github.com/LittleChenLiya/teamlead'
+
+function enabled(value) {
+  return /^(1|true|yes|on)$/i.test(String(value ?? '').trim())
+}
+
+/**
+ * Ask once, after a successful run, for a star.
+ *
+ * Only in an interactive terminal and only for non-JSON output, so scripts and
+ * MCP callers never get the line. The marker lives in the state directory, so a
+ * machine that already saw it stays quiet, including after `demo`.
+ */
+async function showStarTipOnce(env, options, code) {
+  if (code !== 0 || options.json) return
+  if (enabled(env.TEAMLEAD_NO_TIPS)) return
+  if (!enabled(env.TEAMLEAD_TIPS) && process.stdout.isTTY !== true) return
+  const dir = resolveStandaloneStateDir(options.stateDir)
+  const marker = path.join(dir, 'star-tip-shown')
+  try {
+    await access(marker)
+    return
+  } catch {
+    // Not shown yet on this machine.
+  }
+  try {
+    await mkdir(dir, { recursive: true })
+    await writeFile(marker, `${new Date().toISOString()}\n`)
+  } catch {
+    return
+  }
+  process.stdout.write(demoLanguage(env) === 'zh'
+    ? `\n如果这个 run 省了你的时间，给 teamlead 一个 star：${STAR_URL}\n（只提示这一次；TEAMLEAD_NO_TIPS=1 可关闭）\n`
+    : `\nIf this run saved you time, a star helps: ${STAR_URL}\n(Shown once; set TEAMLEAD_NO_TIPS=1 to disable)\n`)
+}
+
 /** How often the CLI looks for a finished quick subtask while it waits. */
 const EARLY_POLL_SECONDS = 5
 
@@ -377,12 +414,7 @@ async function main(argv) {
       ? await waitForTerminal(runtime, started.id, options.waitSeconds)
       : await waitForTerminalStreaming(runtime, started.id, options.waitSeconds)
     const code = await printRun(runtime, run, options)
-    if (options.command === 'demo' && code === 0 && !options.json) {
-      const thanks = demoLanguage(env) === 'zh'
-        ? '\n示例跑完了。觉得有用可以给 teamlead 一个 star：https://github.com/LittleChenLiya/teamlead\n'
-        : '\nDemo complete. If this saves you time, a star helps: https://github.com/LittleChenLiya/teamlead\n'
-      process.stdout.write(thanks)
-    }
+    await showStarTipOnce(env, options, code)
     return code
   }
 
