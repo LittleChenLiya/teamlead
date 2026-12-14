@@ -381,10 +381,11 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 
 ## 第 4 轮：市场客户端引擎范围的预发布语义
 
-- 分支：`sprint/round4-semver`，基线 `main` b5aca3d（PR #26 未合入，沿用 1580 用例）
+- 分支：`sprint/round4-semver`，开工基线 `main` b5aca3d，收尾 rebase 到 `main` c42cd0a（PR #26 合入后）
 - 开始：2026-12-15T03:58:38+08:00
 - 结束：2026-12-15T04:04:24+08:00
 - 文档补正：2026-12-15T04:23:18+08:00（红队结论、对拍口径与取证说明，只改文档）
+- rebase 与合并：2026-12-15T04:33:13+08:00（移到 c42cd0a 之上，冲突只在本文件尾部的第 3 / 第 4 轮记录，两侧都保留）
 
 ### 起点问题
 
@@ -440,12 +441,16 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 
 ```
 $ npm run check
-# tests 1583 / pass 1583 / fail 0
+# tests 1613 / pass 1613 / fail 0
 check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the entry points are shipped
 退出码 0
 ```
 
-基线 1580，本轮新增 3，1583 全过。
+rebase 到 `main` c42cd0a（#26 合入）后基线 1610，本轮新增 3，1613 全过，0 失败；rebase 前基线 1580、1583 全过。冲突只在本文件尾部：第 3 轮记录（#26）与第 4 轮记录（本 PR）两段都保留，顺序为 1 → 2 → 3 → 4。
+
+### 合并
+
+squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 结果见 PR #27 的合并记录；本文档不再为记录这两项在合并后再向 `main` 追加提交。
 
 ### 红队审查
 
