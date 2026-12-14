@@ -217,6 +217,8 @@ Bump that version when you upgrade. Installing without a version lets pnpm's min
 
 Restart DSH afterwards. The plugin runs on the session's model route, so no extra API key.
 
+A plain conversation starts with only `superagent_help`. The Superagent panel declares the ten core tools (`superagent_start`, `superagent_status`, `superagent_list`, `superagent_cancel`, `superagent_resume`, `superagent_followup`, `superagent_inject`, `superagent_answer`, `superagent_repo_wiki`, `superagent_help`). Calling `superagent_help` adds `superagent_goal`, `superagent_memory`, `superagent_template`, `superagent_schedule` and `superagent_audit` for the rest of the session, plus `superagent_ontology` when `ontology.enabled` is on. Sixteen in total.
+
 ### Task lines: several jobs at once
 
 ![Task lines in the console conversation](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/docs/images/console-task-lines.png)
