@@ -563,3 +563,107 @@ squash 合并进 `main`（PR #27），合并 commit 与合并后 main 上的 CI 
 
 - 代码回滚：revert 本 PR 的单个提交即可，无数据迁移、无版本号变化、无新增依赖。
 - 行为回滚：把 `withState` 的条件改回 `if (outcome || ...)`（即旧的恒真判定）就回到「每次调用都写盘、`revision` 必增」的旧行为；测试用例 3 的 `revision` 断言需同步删除。
+
+
+
+## 第 6 轮：worktree 守卫的缓冲、凭据与白名单残留
+
+- 分支：`sprint/round6-worktree-residuals`，基线 `main` 7ec5438（PR #27 合入后；PR #28 未合入，本轮不以它为基础）
+- 开始：2026-12-15T04:57:07+08:00
+- 结束：2026-12-15T05:12:00+08:00
+
+### 起点问题
+
+第 3 轮记录末尾「未决问题」第 10、11、12 条（红队四审的 N1/N2/N3），本轮全部关闭。
+
+1. **N1（P2）未忽略的 untracked 路径仍撞 8 MiB**：`readStatus` 用 `git status --porcelain -z -uall`，42k 长名未跟踪文件时输出 8,526,014 字节，超过 8 MiB 后 `mergeAll` 里每个 worker 都变成 `skipped`，run 永久 `partial`。触发条件比被忽略目录更常见：仓库根本没有 `.gitignore`，`node_modules/` 处于未跟踪状态。
+2. **N2（P2）凭据剔除只覆盖插件自己创建的 commit**：`harvest` 的 `git reset` 只作用于本次暂存。worker 自己 `git add -A && git commit` 时 `.env` 已在分支上，走「分支领先」的 `committed` 路径，detail 里仍留着「kept out of the harvest commit」，`mergeAll` 照常合并，主 checkout 出现 `.env`。
+3. **N3（P2）凭据白名单误杀示例文件**：`/^\.env(?:\.|$)/i` 与 `/^id_rsa/i` 把 `.env.example`、`.env.sample`、`.env.template`、`.env.dist`、`id_rsa.pub` 一起挡掉，声明这些文件的计划拿不到产物，看起来像守卫坏了。
+
+### 本轮并行只读分析项
+
+1. 缓冲路径盘点：把 `mergeAll` 读主 checkout 的两条命令都算进来，不只 `readStatus`。`readIgnored` 的 `--ignored=matching -uall` 只折叠被忽略目录，未跟踪目录仍逐文件展开，同场景一样溢出——新增用例先在旧实现上抓到了这一条，修法因此同步覆盖两处。
+2. 凭据路径盘点：`SECRET_BASENAMES` 的三个使用点（声明过滤、`git add -A` 后撤暂存、白名单本身）与「分支已领先」路径的关系，确认 N2 的缺口在 `mergeAll` 的合并决策，而不在 `harvest` 的 `git reset`。
+3. 白名单误杀面：逐个比对 `.env.*` 的常见写法，确定例外只放行模板/示例/公开公钥，`.env.production`、`.env.example.local`、`id_rsa` 仍然拦截。
+4. 误判面：`-unormal` 只报目录一条，必须按路径 `lstat` 展开后才判定重叠，否则「分支往未跟踪目录里新增文件」会被整体挡住。
+
+### 改动
+
+只动 `lib/workspace.js`、`lib/orchestrator.js`（文案）、`test/workspace.test.mjs`、`test/orchestrator.test.mjs` 与本文件；未动 `index.js`、依赖、版本号。三组改动各一个提交，可单独 revert：
+
+**N1 缓冲（`d06d43a`）**
+
+- `mergeAll` 的 `readStatus` 改 `git status --porcelain -z -unormal`：整目录未跟踪时只报一条。
+- 同函数的 `readIgnored` 同步改 `--ignored=matching -unormal`。`--ignored=matching` 只折叠被忽略目录，`-uall` 仍让未跟踪目录逐文件展开，是本轮用例在旧实现上暴露的第二个溢出点。
+- 重叠判定改为「状态条目按路径段前缀匹配 + 目标路径 `lstat` 存在才成立」：`generated/keep.txt` 本地存在才挡，`generated/fresh.txt` 只是分支新增则放行；未跟踪路径与既有被忽略路径共用同一段前缀逻辑（`ignoredPath` 改名 `underEntry`）。
+
+**N2 分支里的凭据（`2ec5194`）**
+
+- `mergeAll` 在算出分支 diff 后，对凭据 basename 追加一次 `git ls-tree HEAD -- <path>`：HEAD 里没有的才算「新带进主 checkout 的凭据」，命中即返回新状态 `blocked-credentials`，不合并、不释放分支与 worktree，`files` 点名命中路径。
+- 只挡新增，不挡删除/修改：`.env` 已经 tracked 时其内容本来就在仓库里，挡住删除会连带挡住清理。
+- `harvest` 的「分支已领先」路径扫描 `ahead.files`，detail 改说「worker 已把这些凭据提交到分支，本次 harvest 剔不掉，合并会被拒绝」；`declaredFilesIn` 跳过凭据时的措辞改为「not force-added by this harvest」，去掉与实际相反的「kept out」。
+- `describeWorkspace` 为 `blocked-credentials` 单独成段：中文写明「合并会把密钥带进主 checkout」，给 `git rm --cached` 的收尾命令，不再给会直接带进密钥的 `Finish with: git merge`。
+- `mergeAttention` 把这类行从普通合并指引里摘出去（不再生成 `merge --no-ff <branch>`），加一段中文说明与移除命令，`reason` 改说「分支提交了凭据文件，合并会把密钥带进目标目录」。
+
+**N3 白名单例外（`43c0733`）**
+
+- 新增 `PUBLIC_SECRET_NAMES`：`/^\.env\.(?:example|sample|template|dist)$/i`、`/^id_rsa\.pub$/i`，先于 `SECRET_BASENAMES` 判定；`.env.production`、`.env.example.local`、`id_rsa` 仍拦截。
+- 抽出 `isSecretBasename()` / `secretPaths()` 两个纯函数，三处调用点统一。
+
+### 测试
+
+新增 5 个用例（`test/workspace.test.mjs` 4 个，`test/orchestrator.test.mjs` 1 个），1613 → 1618：
+
+- `a large untracked tree does not overflow the merge guard`：无 `.gitignore` 的仓库里 300 个 160 字符名未跟踪文件放进 `node_modules/`，`maxBuffer` 缩到 12 KiB（旧实现的 status 输出约 56 KB），`mergeAll` 仍 `merged`，主 checkout 拿到 worker 的改动。文件名长度压到 160 是为了不撞 Windows 路径上限；溢出是字节问题，缩小缓冲同样能证明。
+- `an untracked directory only blocks the paths that really exist`：主 checkout 有未跟踪 `generated/keep.txt`，worker A 分支改同路径（内容不同）→ `skipped`、本地字节不变；worker B 分支只新增 `generated/fresh.txt` → `merged`。这一条是给前缀匹配兜「误判」的：改前改后都应通过，改坏成「整目录拦截」会失败。
+- `a worker commit holding a credential file is refused instead of merged`：worker 自己提交 `.env` + `report.txt` → harvest 为 `committed` 且 detail 说「were committed by the worker」；`mergeAll` 返回 `blocked-credentials`、`files: ['.env']`、主 checkout 里 `.env` 与 `report.txt` 都没落地、分支与 worktree 仍在。
+- `credential templates are committed while the real files stay out`：声明 `.env.example`、`.env.sample`、`.env.template`、`id_rsa.pub` 时四个都进提交，`.env.production` 与 `id_rsa` 仍被剔除。
+- `a branch that commits credentials is refused, and the inbox says why`（orchestrator）：run 落 `partial`，收件箱 `workspace-merge` 项含「合并会把密钥带进主 checkout」与 `git -C "<worktree>" rm --cached .env`，且**不含**会直接带进密钥的 `merge --no-ff <branch>`；`reason` 说凭据。
+
+对旧实现的失败验证：把 `lib/` 还原到 7ec5438 后跑这 5 条，4 条失败（N1 缓冲、N2 两条、N3 一条）。剩下 1 条（`only blocks the paths`）在旧实现上也通过，它防的是新逻辑「整目录拦截」的误判，不是旧缺陷的回归。
+
+### 测试结果
+
+`npm run check`（本机 Node v22.23.4，Linux）：
+
+```
+$ npm run check
+> node --test --test-concurrency=2 "test/*.test.mjs"
+# tests 1618
+# pass 1618
+# fail 0
+# duration_ms 158764.806379
+
+> node scripts/check-pack.mjs
+check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the entry points are shipped
+退出码 0
+```
+
+新增用例耗时：workspace 文件 44 条合计约 12s，未引入 Windows 超时风险（fixture 300 个小文件 + 注入 `maxBuffer`，不做 42k 文件）。
+
+### 兼容影响
+
+1. **示例文件开始真的进仓库**：`.env.example`、`.env.sample`、`.env.template`、`.env.dist`、`id_rsa.pub` 不再被 force-add 与 harvest 剔除，既有的「声明了也拿不到」行为消失；仓库会多出这些 tracked 文件。
+2. **含凭据的分支从「照常合并」变成「拒绝合并 + partial」**：worker 自提交的 `.env` 不再进主 checkout，用户会看到更多 `partial`，收件箱只给移除/确认的收尾命令。已 tracked 的凭据不受影响。
+3. **未跟踪目录的判定从逐文件变成「前缀 + lstat」**：结果等价，但每个 changed 路径多一次 `lstat`；大目录下 status 输出从 8.5 MB 降到十几字节。
+
+### 回滚点
+
+- 代码回滚：按提交单独 revert。`d06d43a`（缓冲）→ 回到 `-uall` 与精确匹配；`2ec5194`（凭据）→ 去掉 `mergeAll` 的分支扫描与 `blocked-credentials` 文案，回到「照常合并」；`43c0733`（白名单）→ 回到「`.env*` 一律跳过」。
+- 无数据迁移、无版本号变化、无新增运行时依赖；已产生的 `blocked-credentials` 只是 run 记录里的一个状态，revert 后旧代码把它当普通未合并行处理。
+
+### 红队审查（占位）
+
+待复审。建议重点：
+
+1. `-unormal` 后「前缀 + lstat」是否仍有可构造的覆盖路径（例如未跟踪目录在 readStatus 与 merge 之间被改写）。
+2. `git ls-tree HEAD` 判新增的口径是否覆盖 rename/删除/子模块等边界。
+3. `blocked-credentials` 在 resume 与第二次 `mergeAll` 下是否会重复出现或漏掉「用户已清理」的情况。
+
+### 未决问题
+
+1. **`status()` 仍用 `-uall`**：`workspaceManager().status()` 供 auto 策略判断主 checkout 是否 dirty，同一棵 42k 未跟踪树会让它返回 `ok:false`，策略把 dirty 当空、可能选 shared 执行。方向是 fail-safe（不丢数据），但会让几个 worker 写进同一个目录。要不要一起改 `-unormal`，得先确认 `dirtyHitsScope` 对「目录条目」的判定语义。
+2. **`release()` 仍用 `--ignored -uall`**（沿用第 3 轮未决 N5）：大 ignored 树时溢出成 `kept-leftovers`，fail-safe 但占磁盘。
+3. **README 未同步**：`README.zh.md` 第 353 行的 force-add 边界仍写「`.env*`、`*.pem`、`id_rsa*`、`.npmrc` 一律跳过」，既没有 `.env.example` / `id_rsa.pub` 的例外，也没写「分支里已提交的凭据会拒绝合并」。本轮按「只动 lib、测试与记录」的约束没有改 README，需单独一次文案 PR 同步 5 个语言版本。
+4. **只查分支 tip 的 diff**：历史提交里出现又被删除的密钥不会触发拦截，也不会被清理；要清理得重写分支历史，超出本轮范围。
+5. **`blocked-credentials` 没有自动清理动作**：与其它 skipped 行一样靠用户手工处理 + resume 重新评估，没有 `git filter-repo` 之类的自动化。
