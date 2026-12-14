@@ -384,10 +384,11 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 - 分支：`sprint/round4-semver`，基线 `main` b5aca3d（PR #26 未合入，沿用 1580 用例）
 - 开始：2026-12-15T03:58:38+08:00
 - 结束：2026-12-15T04:04:24+08:00
+- 文档补正：2026-12-15T04:23:18+08:00（红队结论、对拍口径与取证说明，只改文档）
 
 ### 起点问题
 
-宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定引擎范围（见 `test/host-compat.test.mjs` 注释与用例），而 `lib/market-client.js` 的 `satisfiesSemver` 实现的是 npm 默认语义：先按比较器判一遍，再要求预发布版本必须与某个比较器共享同一 core。结果是市场条目把 `0.2.3-alpha.4`、`0.3.0-rc.2`、`24.14.1-rc.1` 这类宿主版本判成不兼容，宿主上装不了。
+宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定引擎范围（依据是本仓库 `test/host-compat.test.mjs` 的注释与用例，本轮未独立取证），而 `lib/market-client.js` 的 `satisfiesSemver` 实现的是 npm 默认语义：先按比较器判一遍，再要求预发布版本必须与某个比较器共享同一 core。结果是市场条目把 `0.2.3-alpha.4`、`0.3.0-rc.2`、`24.14.1-rc.1` 这类宿主版本判成不兼容，宿主上装不了。
 
 另外三个硬缺陷，属于「范围内永远匹配不上」：
 
@@ -397,7 +398,7 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 
 ### 本轮并行只读分析项
 
-1. 宿主语义取证：在 `test/host-compat.test.mjs` 与插件清单里确认 `includePrerelease: true`，确定目标不是 npm 默认语义。
+1. 宿主语义取证：本轮只在 `test/host-compat.test.mjs` 的注释与用例里读到 `includePrerelease: true`，**没有独立取证**——没有拿 dsh-app-boot 源码或预发布宿主实测。合入说明里应补其中一项，否则「与宿主一致」只有仓库内注释这一条依据。
 2. 恒 false 分支定位：`PARTIAL` 正则不接受预发布与 build 后缀，回落到「不支持的 operator」。
 3. 上界算式复核：逐条比对 `^`/`~`/`~>`/部分版本/hyphen 的派生边界，定位 `^0.M.P` 与缺 `-0` 两类偏差。
 4. 现有断言影响面：只有 `1.3.0-beta.1` 对 `*` 一条会翻转，其余 1580 条断言与本次语义变更无冲突。
@@ -416,13 +417,17 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 - hyphen 左边界走新增的 `hyphenLower`，`1.2.3 - 2.0.0` 变成 `>=1.2.3-0 <=2.0.0`，`1.2.3-beta.1` 因此满足；左边界本身带预发布时不再补 `-0`。
 - `INVALID_ENGINE_RANGE`、`INVALID_SEMVER`、`MISSING_HOST_VERSION`、`ENGINE_INCOMPATIBLE` 的触发条件与文案没变。
 
-### 对拍
+### 对拍（过程记录，脚本未入库）
 
-把 npm 的 `semver@7.8.6` 装进 `/tmp`（不进仓库、不进 `dependencies`），对 `satisfies(version, range, { includePrerelease: true })` 做差分：129 个版本（含 `-0`/`-alpha`/`-rc.1`/`+build` 组合与真实宿主版本）× 1367 个范围（`=`/`>=`/`>`/`<`/`<=`/`^`/`~`/`~>`、部分版本、hyphen、`||`），161895 对判定。
+把 npm 的 `semver@7.8.6` 装进 `/tmp`（不进仓库、不进 `dependencies`），对 `satisfies(version, range, { includePrerelease: true })` 做差分：129 个版本（含 `-0`/`-alpha`/`-rc.1`/`+build` 组合与真实宿主版本）× 1367 个范围（`=`/`>=`/`>`/`<`/`<=`/`^`/`~`/`~>`、部分版本、hyphen、`||`），笛卡尔积 176,343 对。
 
-结果：除「部分版本带 build 元数据」（如 `1.2+build`，本轮不改，仍报 `INVALID_SEMVER`）以外，**0 处不一致**。
+剔除规则：每一对先跑 `semver.validRange(range)`，npm 不接受的范围不计入比较（本轮矩阵里 14,448 对），实际比较 161,895 对。176,343 − 14,448 = 161,895。
 
-改前（`git show b5aca3d:lib/market-client.js`）与改后在同一矩阵上对比：28152 对由 false 变 true，**0 对由 true 变 false**，即纯放宽，没有把原本能装的市场条目挡掉。
+差分脚本只放在本地 `/tmp`，没有入库，所以这一节是过程记录，不是可复现的交付物；要复现需按上面的维度与剔除规则重写脚本。红队复核用了更大的矩阵（333,370 对），结论相同。
+
+结果：两类已知例外之外 **0 处不一致**——① 部分版本带 build 元数据（如 `1.2+build`），npm 接受、本实现报 `INVALID_SEMVER`，改前即如此；② 全通配操作数（`>x`、`<*`），npm 视为永不满足、本实现当作无约束。这两类都不是本轮引入的差异，且在矩阵里单独归类，不算进「零不一致」。
+
+改前（`git show b5aca3d:lib/market-client.js`）与改后在本轮矩阵上对比：28152 对由 false 变 true，**0 对由 true 变 false**，即纯放宽，没有把原本能装的市场条目挡掉；红队在约 220 万对上复核同一方向，同样是 0 对 true 变 false。
 
 ### 测试
 
@@ -444,7 +449,14 @@ check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the
 
 ### 红队审查
 
-（占位，待复核后补。）
+结论：**可合并，无阻断。**
+
+- 对拍复核：红队用更大矩阵（333,370 对）与 npm 的 `includePrerelease` 语义差分，零不一致。
+- 放宽方向：约 220 万对判定里，改前 true、改后 false 的为 0，确认是纯放宽。
+- 变异测试：注入 5 个变异（派生边界去掉 `-0`、恢复预发布门槛、`^0.M.P` 上界回退、caret/tilde 不脱糖、hyphen 左界不补 `-0`），5 个全部被现有用例抓到。
+- 断言翻转：唯一翻转的 `1.3.0-beta.1` 对 `*` 属本轮语义变更本身，判定合理。
+
+不阻断的遗留项：见下节未决问题第 2、3 条；`includePrerelease` 的依据只有 `test/host-compat.test.mjs` 注释，合入说明需补 dsh-app-boot 源码或预发布宿主实测。
 
 ### 未决问题
 
@@ -452,3 +464,5 @@ check-pack: ok — 127 file(s) in the tarball; all 93 file(s) reachable from the
 2. 部分版本带 build 元数据（`1.2+build`）npm 接受、本实现报 `INVALID_SEMVER`。本轮按「不改错误行为」保留，等确认真实注册表是否会出现这种写法再处理。
 3. 全部为通配符的操作数（`>x`、`<*`）本实现一律当作无约束，npm 把 `>x`/`<x` 判成 `<0.0.0-0`（永不满足）。这类写法在市场里没有实际意义，本轮未改。
 4. 本轮只放宽判定，宿主真实安装路径（`createInstallHandoff` → 宿主 review）没有变化；预发布宿主上装到的包是否真的跑得起来，仍要宿主侧验证。
+5. `includePrerelease: true` 的依据只有仓库内注释，没有 dsh-app-boot 源码或预发布宿主实测支撑；合入说明里需要补上其中一项，否则「与宿主一致」仍是无外部证据的假设。
+6. 对拍脚本只在 `/tmp`，未入库，本轮的对拍数字属过程记录；若要长期防回归，需要把差分脚本（连同挑选版本与范围的规则）作为可选的开发脚本入库，并说明它需要临时安装 `semver`。
