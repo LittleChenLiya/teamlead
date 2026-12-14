@@ -1,0 +1,555 @@
+{
+  "id": "20261214T231853-687a",
+  "schemaVersion": 1,
+  "goal": "验证 run 文件能否重放出完整时间线",
+  "dedupeKey": "16611051d4f47604a633d9c61e2a545c970e8567b50147a31dffc0fc31375028",
+  "status": "partial",
+  "mode": "planned",
+  "goalMode": null,
+  "queue": null,
+  "origin": null,
+  "notifyMuted": false,
+  "parentSessionId": "cli-9b5999b3",
+  "clientTimeZone": null,
+  "createdAt": "2026-12-14T23:18:53.373Z",
+  "updatedAt": "2026-12-14T23:18:57.613Z",
+  "startedAt": "2026-12-14T23:18:53.373Z",
+  "deadlineAt": "2026-12-15T01:18:53.373Z",
+  "finishedAt": "2026-12-14T23:18:57.608Z",
+  "resumedAt": null,
+  "limits": {
+    "maxSubtasks": 8,
+    "maxParallel": 4,
+    "deadlineMinutes": 120,
+    "attempts": 2,
+    "maxModelCalls": 80,
+    "maxTokens": 0
+  },
+  "overrides": {
+    "maxModelCalls": 80,
+    "maxTokens": 0
+  },
+  "plan": {
+    "mode": "planned",
+    "subtasks": [
+      {
+        "title": "写共享文件 A",
+        "prompt": "写共享文件 A：把 shared.txt 写成 A 的内容。",
+        "id": "w1"
+      },
+      {
+        "title": "写共享文件 B",
+        "prompt": "写共享文件 B：把 shared.txt 写成 B 的内容。",
+        "id": "w2"
+      },
+      {
+        "title": "必定失败的步骤",
+        "prompt": "必定失败：这一步用来验证失败与下游跳过。",
+        "id": "w3"
+      },
+      {
+        "title": "下游跳过",
+        "prompt": "下游跳过：只有 w3 成功才开始。",
+        "id": "w4",
+        "dependsOn": [
+          "w3"
+        ]
+      },
+      {
+        "title": "重试后成功",
+        "prompt": "重试后成功：第一次失败，第二次成功。",
+        "id": "w5"
+      }
+    ]
+  },
+  "subtasks": [
+    {
+      "index": 1,
+      "title": "写共享文件 A",
+      "prompt": "写共享文件 A：把 shared.txt 写成 A 的内容。",
+      "requires": [],
+      "deliverables": [],
+      "assumptions": [],
+      "quick": false,
+      "deliverableCheck": null,
+      "status": "completed",
+      "attempts": 1,
+      "childId": "subtask-1-230d09a2",
+      "stopReason": "completed",
+      "error": null,
+      "result": "共享文件 A 已写入 shared.txt。",
+      "usage": {
+        "inputTokens": 120,
+        "outputTokens": 45,
+        "cacheReadTokens": 30,
+        "totalTokens": 195,
+        "modelCalls": 1,
+        "models": {}
+      },
+      "startedAt": "2026-12-14T23:18:53.945Z",
+      "finishedAt": "2026-12-14T23:18:54.534Z",
+      "key": "w1",
+      "dependsOn": [],
+      "waitingOn": [],
+      "skipKind": null,
+      "skippedReason": null,
+      "workspace": {
+        "dir": null,
+        "branch": "superagent/20261214T231853-687a-w1",
+        "base": "/tmp/tl-timeline-5gGyCe/work",
+        "reused": false,
+        "status": "committed",
+        "files": [
+          "shared.txt"
+        ],
+        "commit": "471fa5a",
+        "detail": null,
+        "declared": [],
+        "merged": "merged"
+      },
+      "cost": {
+        "currency": "USD",
+        "totalMicros": 0,
+        "total": 0,
+        "mixedCurrency": false,
+        "byCurrency": {},
+        "byModel": {},
+        "byModelMicros": {},
+        "records": [],
+        "unpriced": [],
+        "complete": false
+      }
+    },
+    {
+      "index": 2,
+      "title": "写共享文件 B",
+      "prompt": "写共享文件 B：把 shared.txt 写成 B 的内容。",
+      "requires": [],
+      "deliverables": [],
+      "assumptions": [],
+      "quick": false,
+      "deliverableCheck": null,
+      "status": "completed",
+      "attempts": 1,
+      "childId": "subtask-2-58ca9919",
+      "stopReason": "completed",
+      "error": null,
+      "result": "共享文件 B 已写入 shared.txt。",
+      "usage": {
+        "inputTokens": 120,
+        "outputTokens": 45,
+        "cacheReadTokens": 30,
+        "totalTokens": 195,
+        "modelCalls": 1,
+        "models": {}
+      },
+      "startedAt": "2026-12-14T23:18:53.945Z",
+      "finishedAt": "2026-12-14T23:18:54.603Z",
+      "key": "w2",
+      "dependsOn": [],
+      "waitingOn": [],
+      "skipKind": null,
+      "skippedReason": null,
+      "workspace": {
+        "dir": "/tmp/tl-timeline-5gGyCe/work/.superagent/worktrees/20261214T231853-687a/w2",
+        "branch": "superagent/20261214T231853-687a-w2",
+        "base": "/tmp/tl-timeline-5gGyCe/work",
+        "reused": false,
+        "status": "committed",
+        "files": [
+          "shared.txt"
+        ],
+        "commit": "ad5f794",
+        "detail": "the change conflicts with work already in /tmp/tl-timeline-5gGyCe/work; the main checkout was restored and the branch kept",
+        "declared": [],
+        "merged": "conflict"
+      },
+      "cost": {
+        "currency": "USD",
+        "totalMicros": 0,
+        "total": 0,
+        "mixedCurrency": false,
+        "byCurrency": {},
+        "byModel": {},
+        "byModelMicros": {},
+        "records": [],
+        "unpriced": [],
+        "complete": false
+      }
+    },
+    {
+      "index": 3,
+      "title": "必定失败的步骤",
+      "prompt": "必定失败：这一步用来验证失败与下游跳过。",
+      "requires": [],
+      "deliverables": [],
+      "assumptions": [],
+      "quick": false,
+      "deliverableCheck": null,
+      "status": "failed",
+      "attempts": 2,
+      "childId": "subtask-3-a9813bb4",
+      "stopReason": "failed",
+      "error": "deliberate failure: this step never succeeds in the sample run",
+      "result": null,
+      "usage": {
+        "inputTokens": 120,
+        "outputTokens": 45,
+        "cacheReadTokens": 30,
+        "totalTokens": 195,
+        "modelCalls": 1,
+        "models": {}
+      },
+      "startedAt": "2026-12-14T23:18:53.945Z",
+      "finishedAt": "2026-12-14T23:18:56.220Z",
+      "key": "w3",
+      "dependsOn": [],
+      "waitingOn": [],
+      "skipKind": null,
+      "skippedReason": null,
+      "workspace": {
+        "dir": "/tmp/tl-timeline-5gGyCe/work/.superagent/worktrees/20261214T231853-687a/w3",
+        "branch": "superagent/20261214T231853-687a-w3",
+        "base": "/tmp/tl-timeline-5gGyCe/work",
+        "reused": true,
+        "status": "running",
+        "files": [],
+        "commit": null,
+        "detail": null
+      },
+      "cost": {
+        "currency": "USD",
+        "totalMicros": 0,
+        "total": 0,
+        "mixedCurrency": false,
+        "byCurrency": {},
+        "byModel": {},
+        "byModelMicros": {},
+        "records": [],
+        "unpriced": [],
+        "complete": false
+      }
+    },
+    {
+      "index": 4,
+      "title": "下游跳过",
+      "prompt": "下游跳过：只有 w3 成功才开始。",
+      "requires": [],
+      "deliverables": [],
+      "assumptions": [],
+      "quick": false,
+      "deliverableCheck": null,
+      "status": "skipped",
+      "attempts": 0,
+      "childId": null,
+      "stopReason": null,
+      "error": null,
+      "result": null,
+      "usage": null,
+      "startedAt": null,
+      "finishedAt": null,
+      "key": "w4",
+      "dependsOn": [
+        "w3"
+      ],
+      "waitingOn": [],
+      "skipKind": "upstream",
+      "skippedReason": "not started because w3 failed",
+      "cost": null
+    },
+    {
+      "index": 5,
+      "title": "重试后成功",
+      "prompt": "重试后成功：第一次失败，第二次成功。",
+      "requires": [],
+      "deliverables": [],
+      "assumptions": [],
+      "quick": false,
+      "deliverableCheck": null,
+      "status": "completed",
+      "attempts": 2,
+      "childId": "subtask-5-15340e68",
+      "stopReason": "completed",
+      "error": null,
+      "result": "重试后成功：第二次尝试给出结果。",
+      "usage": {
+        "inputTokens": 120,
+        "outputTokens": 45,
+        "cacheReadTokens": 30,
+        "totalTokens": 195,
+        "modelCalls": 1,
+        "models": {}
+      },
+      "startedAt": "2026-12-14T23:18:53.945Z",
+      "finishedAt": "2026-12-14T23:18:56.287Z",
+      "key": "w5",
+      "dependsOn": [],
+      "waitingOn": [],
+      "skipKind": null,
+      "skippedReason": null,
+      "workspace": {
+        "dir": null,
+        "branch": null,
+        "base": "/tmp/tl-timeline-5gGyCe/work",
+        "reused": true,
+        "status": "no-changes",
+        "files": [],
+        "commit": null,
+        "detail": null,
+        "declared": []
+      },
+      "cost": {
+        "currency": "USD",
+        "totalMicros": 0,
+        "total": 0,
+        "mixedCurrency": false,
+        "byCurrency": {},
+        "byModel": {},
+        "byModelMicros": {},
+        "records": [],
+        "unpriced": [],
+        "complete": false
+      }
+    }
+  ],
+  "steps": {
+    "planner": {
+      "childId": "超级智能体-规划-21602c17",
+      "attempts": [
+        {
+          "attempt": 1,
+          "childId": "超级智能体-规划-21602c17",
+          "startedAt": "2026-12-14T23:18:53.377Z",
+          "outcome": "planned",
+          "ms": 522,
+          "modelCalls": 1,
+          "tokens": 195
+        }
+      ]
+    },
+    "aggregator": {
+      "childId": "超级智能体-汇总-0b613830"
+    }
+  },
+  "report": "共享文件 A 已写入 shared.txt。",
+  "attention": {
+    "at": "2026-12-14T23:18:54.533Z",
+    "items": [
+      {
+        "id": "q1",
+        "source": "subtask-1",
+        "key": "20261214t231853-687a:q1",
+        "refKey": "shared-file-owner",
+        "question": "shared.txt 的最终内容应该以哪一版为准？",
+        "options": [
+          "以 A 版为准",
+          "以 B 版为准",
+          "两份都保留"
+        ],
+        "reason": "两个并行步骤声明写同一个文件，合并时冲突无法自动决定。"
+      },
+      {
+        "id": "q2",
+        "source": "aggregator",
+        "key": "20261214t231853-687a:q2",
+        "refKey": "shared-file-owner",
+        "question": "shared.txt 的最终内容应该以哪一版为准？",
+        "options": [
+          "以 A 版为准",
+          "以 B 版为准",
+          "两份都保留"
+        ],
+        "reason": "两个并行步骤声明写同一个文件，合并时冲突无法自动决定。"
+      }
+    ]
+  },
+  "attentionHistory": [],
+  "attentionSeq": 2,
+  "followups": [],
+  "followupSeq": 0,
+  "milestones": [
+    {
+      "name": "plan_ready",
+      "at": "2026-12-14T23:18:53.901Z"
+    },
+    {
+      "name": "running",
+      "at": "2026-12-14T23:18:53.943Z"
+    },
+    {
+      "name": "aggregating",
+      "at": "2026-12-14T23:18:56.364Z"
+    },
+    {
+      "name": "settled",
+      "at": "2026-12-14T23:18:57.613Z"
+    }
+  ],
+  "artifacts": [
+    {
+      "kind": "report",
+      "path": "/tmp/tl-timeline-5gGyCe/state/reports/20261214T231853-687a.md",
+      "bytes": 39,
+      "at": "2026-12-14T23:18:57.610Z"
+    }
+  ],
+  "memory": null,
+  "memoryWrite": null,
+  "selfHeal": null,
+  "error": null,
+  "usage": {
+    "inputTokens": 960,
+    "outputTokens": 360,
+    "cacheReadTokens": 240,
+    "totalTokens": 1560,
+    "modelCalls": 8,
+    "models": {}
+  },
+  "notified": false,
+  "counters": {
+    "spawns": 8,
+    "unreadable": {
+      "超级智能体-规划-21602c17": true,
+      "subtask-1-230d09a2": true,
+      "subtask-2-58ca9919": true,
+      "subtask-3-3bc4cd42": true,
+      "subtask-5-6185bb16": true,
+      "subtask-3-a9813bb4": true,
+      "subtask-5-15340e68": true,
+      "超级智能体-汇总-0b613830": true
+    }
+  },
+  "usageByChild": {
+    "超级智能体-规划-21602c17": {
+      "inputTokens": 120,
+      "outputTokens": 45,
+      "cacheReadTokens": 30,
+      "totalTokens": 195,
+      "modelCalls": 1,
+      "models": {}
+    },
+    "subtask-1-230d09a2": {
+      "inputTokens": 120,
+      "outputTokens": 45,
+      "cacheReadTokens": 30,
+      "totalTokens": 195,
+      "modelCalls": 1,
+      "models": {}
+    },
+    "subtask-2-58ca9919": {
+      "inputTokens": 120,
+      "outputTokens": 45,
+      "cacheReadTokens": 30,
+      "totalTokens": 195,
+      "modelCalls": 1,
+      "models": {}
+    },
+    "subtask-3-3bc4cd42": {
+      "inputTokens": 120,
+      "outputTokens": 45,
+      "cacheReadTokens": 30,
+      "totalTokens": 195,
+      "modelCalls": 1,
+      "models": {}
+    },
+    "subtask-5-6185bb16": {
+      "inputTokens": 120,
+      "outputTokens": 45,
+      "cacheReadTokens": 30,
+      "totalTokens": 195,
+      "modelCalls": 1,
+      "models": {}
+    },
+    "subtask-3-a9813bb4": {
+      "inputTokens": 120,
+      "outputTokens": 45,
+      "cacheReadTokens": 30,
+      "totalTokens": 195,
+      "modelCalls": 1,
+      "models": {}
+    },
+    "subtask-5-15340e68": {
+      "inputTokens": 120,
+      "outputTokens": 45,
+      "cacheReadTokens": 30,
+      "totalTokens": 195,
+      "modelCalls": 1,
+      "models": {}
+    },
+    "超级智能体-汇总-0b613830": {
+      "inputTokens": 120,
+      "outputTokens": 45,
+      "cacheReadTokens": 30,
+      "totalTokens": 195,
+      "modelCalls": 1,
+      "models": {}
+    }
+  },
+  "ownerPid": 97584,
+  "ownerHost": "team-5-sqcbn",
+  "heartbeatAt": "2026-12-14T23:18:53.375Z",
+  "workspace": {
+    "mode": "git-worktree",
+    "base": "/tmp/tl-timeline-5gGyCe/work",
+    "root": "/tmp/tl-timeline-5gGyCe/work/.superagent/worktrees",
+    "boundary": "/tmp/tl-timeline-5gGyCe/work",
+    "reason": null,
+    "reasons": [
+      "no declared output for w1, w2, w3, w4, w5"
+    ],
+    "merges": [
+      {
+        "index": 1,
+        "branch": "superagent/20261214T231853-687a-w1",
+        "dir": null,
+        "status": "merged",
+        "files": [],
+        "detail": null
+      },
+      {
+        "index": 2,
+        "branch": "superagent/20261214T231853-687a-w2",
+        "dir": "/tmp/tl-timeline-5gGyCe/work/.superagent/worktrees/20261214T231853-687a/w2",
+        "status": "conflict",
+        "files": [
+          "shared.txt"
+        ],
+        "detail": "the change conflicts with work already in /tmp/tl-timeline-5gGyCe/work; the main checkout was restored and the branch kept"
+      },
+      {
+        "index": 3,
+        "branch": "superagent/20261214T231853-687a-w3",
+        "dir": "/tmp/tl-timeline-5gGyCe/work/.superagent/worktrees/20261214T231853-687a/w3",
+        "status": "unmerged",
+        "files": [],
+        "detail": "the worker did not finish, so its checkout was left untouched for a resume"
+      }
+    ],
+    "conflicts": 1
+  },
+  "preflight": {
+    "at": "2026-12-14T23:18:53.943Z",
+    "status": "no-requirements",
+    "blocked": 0
+  },
+  "cost": {
+    "currency": "USD",
+    "totalMicros": 0,
+    "total": 0,
+    "mixedCurrency": false,
+    "byCurrency": {},
+    "byModel": {},
+    "byModelMicros": {},
+    "records": [],
+    "unpriced": [],
+    "complete": false
+  },
+  "artifactError": null,
+  "activeMs": 4238,
+  "cancelPending": false,
+  "notify": {
+    "at": "2026-12-14T23:18:57.613Z",
+    "delivered": false,
+    "reason": "skipped: a caller in this process is reading the run"
+  }
+}
