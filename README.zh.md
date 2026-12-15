@@ -69,8 +69,10 @@ teamlead 把这件事接过去：你说一句目标，它负责拆、负责跑�
 命令行：
 
 ```bash
-dsh plugin --profile web add @xiangyixie/teamlead
+dsh plugin --profile web add @xiangyixie/teamlead@1.0.0
 ```
+
+升级时把版本号换成新的：不写版本号时，pnpm 的"最小发布年龄"策略可能跳过刚发布的版本，装到一个旧的却报告成功。
 
 装完**重启 DSH**（插件只在宿主启动时加载一次）。也可以从「发现」页添加[插件索引](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/plugin-index.json)一键安装；升级一律先 `remove` 再 `add`。
 
