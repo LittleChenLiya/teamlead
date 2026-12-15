@@ -7,6 +7,7 @@
  * and run state lives under `~/.teamlead/state` unless you point it elsewhere.
  */
 import { spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { access, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -523,8 +524,24 @@ function probe(command) {
   }
 }
 
-const invokedDirectly = process.argv[1]
-  && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+/**
+ * Whether this file is the process entry point.
+ *
+ * npm links bins as symlinks on POSIX, so `process.argv[1]` is the link while
+ * `import.meta.url` is already the real file. Comparing the resolved paths
+ * without following the link made every `npx`/global invocation exit 0 and
+ * print nothing.
+ */
+function isEntryPoint() {
+  if (process.argv[1] === undefined) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+  }
+}
+
+const invokedDirectly = isEntryPoint()
 
 if (invokedDirectly) {
   main(process.argv.slice(2)).then(code => {
