@@ -48,7 +48,7 @@ rc.1 与 rc.3 的子 agent 接口形状不同，插件不按版本号分支，�
 
 ## 升级时怎么验
 
-1. `npm test`（465 项，含 budget 与并发语义）。
+1. `npm test`（1680 项，含 budget 与并发语义）。
 2. 重启宿主后跑 `superagent_status`，`doctor` 应为 0 fail。
 3. 用任意三路子任务的目标跑一次真实 run，确认：同级三路真的同时开始、有依赖的步骤仍按序、
    日志里没有 `startActivation` 崩溃。

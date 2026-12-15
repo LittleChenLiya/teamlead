@@ -130,7 +130,7 @@ run 的状态落在 `~/.teamlead/state`，`resume` 只补跑没完成的任务�
 
 ## 环境要求
 
-- Node `>= 22.15.0`。
+- Node `>= 22.15.0`。这是在宿主外单跑的下限；宿主自己的 Node 要求更严（`dsh@0.2.2-rc.1` 要 `>= 24.9.0`，0.3.x 要 `^24.22.3 || >=26.13.1`），在宿主里用就按宿主的下限走。
 - 想单独运行：装好并登录 `claude` 或 `codex` 其中一个命令行（`teamlead doctor` 会检查）。
 - 想在 DSH 里用：DeepSeek Harness `>= 0.2.2-rc.1 < 0.4.0-0`，并带 base bundle（`tools`、`agents`、`subagents`）。0.3.x 只是按接口形状兼容，完整 run 还没在真实 0.3.0 宿主上跑过，核对项见 [宿主兼容点清单](docs/host-compat.md)。
 - 一条能调用工具的模型路由，且 key 已放进环境。

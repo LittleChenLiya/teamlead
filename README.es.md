@@ -151,7 +151,7 @@ No vale la pena para encargos que se resuelven con una sola llamada al modelo, p
 
 ## Requisitos del entorno
 
-- Node `>= 22.15.0`.
+- Node `>= 22.15.0`. Es el mínimo para ejecutarlo fuera del host; el host exige más (`dsh@0.2.2-rc.1` pide `>= 24.9.0` y 0.3.x pide `^24.22.3 || >=26.13.1`), así que dentro del host sigue el mínimo del host.
 - DeepSeek Harness `>= 0.2.2-rc.1 < 0.4.0-0`, con el base bundle (`tools`, `agents`, `subagents`). La 0.3.x solo se acepta por la forma de la interfaz: todavía no se ha ejecutado una ejecución completa contra un host 0.3.0 real. Los puntos a comprobar están en la [lista de compatibilidad del host](docs/host-compat.md).
 - Una ruta de modelo capaz de llamar herramientas, con la key ya puesta en el entorno.
 

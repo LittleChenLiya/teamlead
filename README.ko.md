@@ -151,7 +151,7 @@ export DEEPSEEK_API_KEY=sk-...      # PowerShell: $env:DEEPSEEK_API_KEY="sk-..."
 
 ## 환경 요구 사항
 
-- Node `>= 22.15.0`.
+- Node `>= 22.15.0`. 호스트 없이 단독으로 돌릴 때의 하한입니다. 호스트 자체의 Node 요구 사항은 더 엄격하며(`dsh@0.2.2-rc.1`은 `>= 24.9.0`, 0.3.x는 `^24.22.3 || >=26.13.1`), 호스트 안에서 쓸 때는 호스트의 하한을 따르세요.
 - DeepSeek Harness `>= 0.2.2-rc.1 < 0.4.0-0`, 그리고 base bundle(`tools`, `agents`, `subagents`) 포함. 0.3.x는 인터페이스 모양으로만 호환하며 실제 0.3.0 호스트에서의 전체 run은 아직 검증하지 않았습니다. 확인 항목은 [호스트 호환점 목록](docs/host-compat.md)에 있습니다.
 - 도구를 호출할 수 있는 모델 라우트 하나, 그리고 key가 환경에 들어가 있을 것.
 
