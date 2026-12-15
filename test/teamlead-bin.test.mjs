@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -303,4 +303,60 @@ test('an unknown flag stops the MCP entry point with a usage message on stderr',
   assert.equal(code, 2)
   assert.equal(stdout, '', 'stdout belongs to JSON-RPC and must stay empty')
   assert.match(stderr, /未知参数/u)
+})
+
+/**
+ * Start a bin the way npm's POSIX .bin entry starts it: `process.argv[1]` is
+ * the symlink, while `import.meta.url` is already the real file.
+ */
+function startLinkedBin(link, args, { timeoutMs = 90_000 } = {}) {
+  const child = spawn(process.execPath, [link, ...args], {
+    cwd: root,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', chunk => { stdout += chunk.toString('utf8') })
+  child.stderr.on('data', chunk => { stderr += chunk.toString('utf8') })
+  const done = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error(`${path.basename(link)} did not finish in ${timeoutMs}ms\nstderr: ${stderr}`))
+    }, timeoutMs)
+    child.on('error', error => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on('close', code => {
+      clearTimeout(timer)
+      resolve({ code, stdout, stderr })
+    })
+  })
+  return done
+}
+
+test('both entry points run when npm has linked them as a symlink', async t => {
+  // npm creates symlinks on POSIX and .cmd shims on Windows, so only the
+  // symlink case can regress. It did: comparing `argv[1]` with
+  // `import.meta.url` without following the link made `npx` print nothing and
+  // exit 0, and an MCP client got an empty session.
+  if (process.platform === 'win32') return t.skip('npm installs .cmd shims on Windows')
+
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'teamlead-bin-link-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { readFile } = await import('node:fs/promises')
+  const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
+
+  const cli = path.join(dir, 'teamlead')
+  await symlink(path.join(root, 'bin', 'teamlead.js'), cli)
+  const version = await startLinkedBin(cli, ['--version'])
+  assert.equal(version.code, 0, version.stderr)
+  assert.equal(version.stdout.trim(), pkg.version)
+
+  const mcp = path.join(dir, 'teamlead-mcp')
+  await symlink(path.join(root, 'bin', 'teamlead-mcp.js'), mcp)
+  const unusable = await startLinkedBin(mcp, ['--nope', 'x'])
+  assert.equal(unusable.code, 2)
+  assert.match(unusable.stderr, /未知参数/u)
 })

@@ -6,6 +6,7 @@
  * stdout belongs to JSON-RPC, so every diagnostic goes to stderr. The working
  * directory the editor launches this command in becomes the run's workspace.
  */
+import { realpathSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -175,8 +176,23 @@ export async function runMcp(argv = [], {
   return 0
 }
 
-const invokedDirectly = process.argv[1]
-  && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+/**
+ * Whether this file is the process entry point.
+ *
+ * npm links bins as symlinks on POSIX, so `process.argv[1]` is the link while
+ * `import.meta.url` is already the real file. Comparing the resolved paths
+ * without following the link made an `npx` MCP launch answer nothing at all.
+ */
+function isEntryPoint() {
+  if (process.argv[1] === undefined) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+  }
+}
+
+const invokedDirectly = isEntryPoint()
 
 if (invokedDirectly) {
   runMcp(process.argv.slice(2)).then(code => {
