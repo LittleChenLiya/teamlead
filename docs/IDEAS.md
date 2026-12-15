@@ -22,7 +22,7 @@
   - `lib/orchestrator.js` 的 `buildLimits` 把三者变成 `run.limits`，`budgetStop` 在每次 spawn 前检查调用数与 token，「model-call budget reached」就是这样产生的。
   - `bin/teamlead.js` 此前只解析 `--max-subtasks`、`--planner-*` 与 `--wait`，三个上限无法从命令行设置。
 - **执行**：已执行。分支 `feat/cli-budget-flags`，基线 `d8ef8724`，提交 `b20ee76`。改动只有两个文件：参数解析、校验、USAGE 四条语义、把三个值接进 `resolveConfig`；测试复用 `startBin` / `tempDirs` / `fake-agent-cli.mjs`。`npm test` 1685 全通过，`npm run check` 通过。
-- **产物**：本机与 MCP 都没有 GitHub 凭据，push 失败（`could not read Username`），PR 未创建。补丁 `feat-cli-budget-flags.patch` 与 PR 草稿 `PR-cli-budget-flags.md` 放在工作区，未提交。
+- **产物**：PR #37，squash 合并为 `811c475`，合并后 main 的 CI 4/4 绿，头分支已删。补丁与 PR 草稿没有进仓库。
 
 ### 同批判否的方向
 
