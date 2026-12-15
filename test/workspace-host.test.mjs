@@ -283,3 +283,27 @@ test('invalid state fails closed and dispose performs no host operation', async 
   assert.equal(manager.dispose(), undefined)
   assert.equal(f.calls.create.length + f.calls.restore.length + f.calls.set.length, 0)
 })
+
+test('uncommittedArtifacts reaches the local manager so the release gate is not skipped', async t => {
+  const f = await fixture(t)
+  const created = await f.manager().prepare({ ...spec, parent: f.parent })
+  const asked = []
+  f.localManager.uncommittedArtifacts = async request => {
+    asked.push(request)
+    return { ok: true, files: ['dist/out.txt'], skipped: [] }
+  }
+
+  const verdict = await f.manager().uncommittedArtifacts({
+    dir: created.dir,
+    artifacts: ['dist/out.txt'],
+  })
+  assert.deepEqual(verdict.files, ['dist/out.txt'])
+  assert.deepEqual(asked, [{ dir: created.dir, artifacts: ['dist/out.txt'] }])
+
+  // A checkout outside the sandbox boundary is refused instead of inspected,
+  // and a refusal is reported as "cannot tell", never as "nothing present".
+  const escaped = await f.manager().uncommittedArtifacts({ dir: f.temporary, artifacts: ['dist/out.txt'] })
+  assert.equal(escaped.ok, false)
+  assert.match(escaped.reason, /outside the sandbox boundary/)
+  assert.equal(asked.length, 1)
+})

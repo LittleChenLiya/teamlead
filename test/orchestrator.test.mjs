@@ -4546,3 +4546,129 @@ test('a plain question gets a runtime key the aggregator can cite, leaving one c
   const aggregate = spawner.calls.find(call => call.label === '超级智能体-汇总')
   assert.ok(aggregate?.prompt.includes(`key "${item.key}"`), 'the registered key reached the aggregator prompt')
 })
+
+/** A committed repository whose `.gitignore` hides `dist/`. */
+async function ignoredOutputRepo() {
+  const repo = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-ignored-out-'))
+  await gitIn(repo, ['init', '-b', 'main'])
+  await gitIn(repo, ['config', 'core.autocrlf', 'false'])
+  await fsp.writeFile(path.join(repo, 'notes.txt'), 'one\n', 'utf8')
+  await fsp.writeFile(path.join(repo, '.gitignore'), 'dist/\n', 'utf8')
+  await gitIn(repo, ['add', '-A'])
+  await gitIn(repo, ['commit', '-m', 'initial'])
+  return repo
+}
+
+/** A plan with two workers that both declare the same ignored artifact. */
+function ignoredArtifactSpawner(body) {
+  return makeSpawner(async spec => {
+    if (spec.label === '超级智能体-规划') {
+      return completed(JSON.stringify({
+        subtasks: [1, 2].map(number => ({
+          title: `build ${number}`,
+          prompt: 'write dist/out.txt',
+          deliverables: [{ path: 'dist/out.txt', kind: 'text' }],
+        })),
+      }))
+    }
+    await fsp.mkdir(path.join(spec.cwd, 'dist'), { recursive: true })
+    await fsp.writeFile(path.join(spec.cwd, 'dist', 'out.txt'), body(spec), 'utf8')
+    return completed('wrote dist/out.txt')
+  })
+}
+
+test('two workers that declare the same ignored artifact both deliver it to the main checkout', async () => {
+  const repo = await ignoredOutputRepo()
+  try {
+    const workspace = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve() })
+    // Both workers produce the same bytes: this is the reproduction from the
+    // bug report, where `git status` hides dist/ and the harvest called the
+    // checkout empty, released it and left the main tree without the file.
+    const spawner = ignoredArtifactSpawner(() => 'bundle output\n')
+    const { orchestrator } = orchestratorWith({
+      spawner,
+      workspace,
+      config: { workspaceIsolation: true, attempts: 1 },
+    })
+
+    const run = await orchestrator.start({ goal: 'build the bundle twice', parentSessionId: parent.id, parent })
+    const finished = await orchestrator.status(run.id, 20)
+
+    assert.equal(finished.status, 'completed', finished.error ?? '')
+    assert.equal(await fsp.readFile(path.join(repo, 'dist', 'out.txt'), 'utf8'), 'bundle output\n')
+    const rows = (finished.workspace.merges ?? []).filter(merge => [1, 2].includes(merge.index))
+    assert.equal(rows.length, 2, 'both workers must have a merge row')
+    assert.deepEqual(rows.map(row => row.status), ['merged', 'merged'], 'an ignored artifact is not "no changes"')
+    const listed = await gitIn(repo, ['worktree', 'list', '--porcelain'])
+    assert.equal(listed.includes('.superagent'), false, 'both checkouts were released after the merge')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('a binary artifact under an ignored directory survives the harvest', async () => {
+  const repo = await ignoredOutputRepo()
+  const bytes = Buffer.from([0x00, 0x01, 0x02, 0xff, 0x00, 0x42, 0x00])
+  try {
+    const workspace = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve() })
+    const spawner = makeSpawner(async spec => {
+      if (spec.label === '超级智能体-规划') {
+        return completed(JSON.stringify({
+          subtasks: [{
+            title: 'build the blob',
+            prompt: 'write dist/bundle.bin',
+            deliverables: [{ path: 'dist/bundle.bin', kind: 'file' }],
+          }],
+        }))
+      }
+      await fsp.mkdir(path.join(spec.cwd, 'dist'), { recursive: true })
+      await fsp.writeFile(path.join(spec.cwd, 'dist', 'bundle.bin'), bytes)
+      return completed('wrote dist/bundle.bin')
+    })
+    const { orchestrator } = orchestratorWith({
+      spawner,
+      workspace,
+      config: { workspaceIsolation: true, attempts: 1 },
+    })
+
+    const run = await orchestrator.start({ goal: 'build the blob', parentSessionId: parent.id, parent })
+    const finished = await orchestrator.status(run.id, 20)
+
+    assert.equal(finished.status, 'completed', finished.error ?? '')
+    assert.deepEqual(await fsp.readFile(path.join(repo, 'dist', 'bundle.bin')), bytes)
+    const row = (finished.workspace.merges ?? []).find(merge => merge.index === 1)
+    assert.equal(row.status, 'merged')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('two workers that write different bytes to the same ignored artifact keep the losing branch', async () => {
+  const repo = await ignoredOutputRepo()
+  try {
+    const workspace = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve() })
+    const spawner = ignoredArtifactSpawner(spec => (
+      spec.label.endsWith('-1') ? 'first version\n' : 'second version\n'
+    ))
+    const { orchestrator } = orchestratorWith({
+      spawner,
+      workspace,
+      config: { workspaceIsolation: true, attempts: 1 },
+    })
+
+    const run = await orchestrator.start({ goal: 'build two versions', parentSessionId: parent.id, parent })
+    const finished = await orchestrator.status(run.id, 20)
+
+    const rows = (finished.workspace.merges ?? []).filter(merge => [1, 2].includes(merge.index))
+    assert.deepEqual(rows.map(row => row.status).sort(), ['conflict', 'merged'])
+    const conflicted = rows.find(row => row.status === 'conflict')
+    assert.deepEqual(conflicted.files, ['dist/out.txt'])
+    // The first version is what the main checkout holds; the conflict was
+    // aborted rather than leaving conflict markers in a file nobody merges.
+    assert.equal(await fsp.readFile(path.join(repo, 'dist', 'out.txt'), 'utf8'), 'first version\n')
+    assert.ok(conflicted.dir && (await fsp.stat(conflicted.dir)).isDirectory(), 'the losing branch stays reachable')
+    assert.equal(finished.status, 'partial')
+  } finally {
+    await fsp.rm(repo, { recursive: true, force: true })
+  }
+})
