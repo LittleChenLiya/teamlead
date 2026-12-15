@@ -45,6 +45,9 @@ run 的选项：
   --state-dir <目录>  运行状态存哪（默认 ~/.teamlead/state）
   --model <名字>      记录在用量里，不传给命令本身
   --max-subtasks <n>  最多拆几个子任务
+  --max-calls <次数>  整个 run 的子进程调用上限（非负整数，0 表示不限，默认 80）
+  --max-tokens <个数> 整个 run 的 token 上限（非负整数，0 表示不限，默认不限）
+  --deadline <分钟>   单次执行窗口，1 到 720 之间的整数分钟（默认 120）
   --planner-timeout <秒> 单次规划总上限（默认 180，0 表示不限）
   --planner-idle-timeout <秒> 规划无输出多久后重试（默认 90，0 表示关闭）
   --wait <秒>         等待上限（默认 3600）
@@ -53,6 +56,15 @@ run 的选项：
 
 说明：子 agent 的输出会写进状态目录；报告正文在运行记录里，也能用 report 单独取。
 标了 quick 的子任务完成后会先打印早期答复，合并报告在结束时打印。
+
+花费与时长硬闸：--max-calls 与 --max-tokens 不是同一个东西，各自独立生效。
+  · 调用数统计整个 run 的子进程调用，包含规划尝试和修复重试；--max-calls 2 很可能是
+    「规划 + 1 个子任务」，不是两个子任务。
+  · token 上限依赖子 agent 上报 usage；自定义命令通常不上报，token 闸不会生效，
+    调用次数与时长仍然有效。
+  · deadline 是单次执行窗口，不是整个 run 的总时长；排队结束和每次 resume 会重新计时。
+  · 调用次数与 token 上限在 resume 时只能收紧不能放宽；被上限停下的 run 不能靠 resume
+    加预算，只能新开 run。
 
 ${SETUP_USAGE}`
 
@@ -133,6 +145,13 @@ function valueOf(argv, index, flag) {
 
 class UsageError extends Error {}
 
+/** A non-negative whole number, where `0` means "no limit". */
+function wholeNumber(raw, flag) {
+  const text = String(raw).trim()
+  if (!/^\d+$/u.test(text)) throw new UsageError(`${flag} 需要非负整数，0 表示不限`)
+  return Number(text)
+}
+
 export function parseArgs(argv) {
   const options = {
     command: null,
@@ -145,6 +164,9 @@ export function parseArgs(argv) {
     stateDir: null,
     model: null,
     maxSubtasks: null,
+    maxModelCalls: null,
+    maxTokens: null,
+    deadlineMinutes: null,
     plannerTimeoutSeconds: null,
     plannerIdleTimeoutSeconds: null,
     waitSeconds: DEFAULT_WAIT_SECONDS,
@@ -208,6 +230,31 @@ export function parseArgs(argv) {
       const number = Number(raw)
       if (!Number.isInteger(number) || number < 1) throw new UsageError('--max-subtasks 需要正整数')
       options.maxSubtasks = number
+      continue
+    }
+    if (arg === '--max-calls') {
+      const raw = valueOf(rest, 0, '--max-calls')
+      rest.shift()
+      options.maxModelCalls = wholeNumber(raw, '--max-calls')
+      continue
+    }
+    if (arg === '--max-tokens') {
+      const raw = valueOf(rest, 0, '--max-tokens')
+      rest.shift()
+      options.maxTokens = wholeNumber(raw, '--max-tokens')
+      continue
+    }
+    if (arg === '--deadline') {
+      const raw = valueOf(rest, 0, '--deadline')
+      rest.shift()
+      // `0` is not "no limit" here: resolveConfig clamps minutes to at least 1,
+      // so accepting it would silently run a 1-minute deadline instead.
+      const text = String(raw).trim()
+      const number = Number(text)
+      if (!/^\d+$/u.test(text) || number < 1 || number > 720) {
+        throw new UsageError('--deadline 需要 1 到 720 之间的整数分钟（0 不是「不限」）')
+      }
+      options.deadlineMinutes = number
       continue
     }
     if (arg === '--planner-timeout') {
@@ -397,6 +444,9 @@ async function main(argv) {
   const runtime = await createStandaloneRuntime({
     config: resolveConfig({
       ...(options.maxSubtasks ? { maxSubtasks: options.maxSubtasks } : {}),
+      ...(options.maxModelCalls !== null ? { maxModelCallsPerRun: options.maxModelCalls } : {}),
+      ...(options.maxTokens !== null ? { maxTokensPerRun: options.maxTokens } : {}),
+      ...(options.deadlineMinutes !== null ? { deadlineMinutes: options.deadlineMinutes } : {}),
       ...(options.plannerTimeoutSeconds !== null
         ? { plannerTimeoutSeconds: options.plannerTimeoutSeconds }
         : {}),
