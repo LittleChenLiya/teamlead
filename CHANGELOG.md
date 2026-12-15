@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.0.0 — 2026-12-15
+
+第一个 1.0：入站 IM 通道的默认权限收紧，工作区隔离与合并守卫补齐到能交付的口径。
+
+### 新增
+
+- 被 `.gitignore` 忽略的声明产物不再静默丢失：worker 写出的声明路径按计划识别并 `force-add`，残留产物保留 worktree 并给出收尾命令。
+- 合并守卫在分支 diff 命中凭据文件名（`id_rsa`、`.env` 等）时不再合并，保留分支与 worktree 并说明原因；`.env.example`、`id_rsa.pub` 这类模板不再被误杀。
+
+### 修复
+
+- `npx` 或全局安装后的 CLI 入口按真实路径判断，不再因为 `.bin` 是符号链接而静默退出、什么都不打印。
+- `mergeAll` 的本地改动守卫只看分支实际改动的路径：根目录平铺的大量未跟踪文件不再把每次合并都判成 `skipped`；读取主 checkout 失败时按「无法确认干净」处理，`auto` 策略改用 worktree 隔离，几个 worker 不再写进同一个目录。
+- 守卫补齐边界：暂存删除、暂存后改回原样、未跟踪符号链接都按本地改动 `skipped`，不再退化成 `failed` 加原始 stderr；删除同内容副本失败时回写备份。
+- 释放门禁按「已交付」判定声明产物：索引已跟踪或与主 checkout 字节相同才算交付，host 适配层补 `uncommittedArtifacts`；`--ignored -uall` 撞上限时回退 `--ignored=matching`。
+- `phase-admission` 修掉空转写盘：`withState` 把 `update()` 的返回值当布尔用，快照、无效心跳、重复入队都会重写状态文件并自增 revision。
+- 市场客户端按宿主的 `includePrerelease` 语义判定引擎范围：`0.2.3-alpha.4`、`0.3.0-rc.2`、`24.14.1-rc.1` 这类宿主版本不再被判成不兼容；`^0.M.P` 的上界修正为 `0.M+1.0`。
+- 接受 DSH 0.3.x 宿主：`engines.dsh` 上界从 `<0.3.0-0` 放宽到 `<0.4.0-0`，`0.3.0-rc.2` 不再在安装前就被拒。
+
+### 破坏性变更
+
+- 绑定必须列出授权发送者（`actors`，不接受 `*` 通配）；飞书绑定还要列出允许的会话类型（`chatTypes`，取值 `p2p`/`group`）。缺任一项即拒绝，拒绝原因固定可测。
+- 已有绑定（升级前创建、没有 `actors`/`chatTypes`）升级后不再自动触发，事件落为 `unauthorized`，需要重新配置绑定并填写允许的发送者。
+- IM 来源的 run 默认只读：执行契约带 `deny: ['write', 'execute']` 并拒绝 `superagent_*`，resume 后仍然生效。需要写工作区或执行命令时，绑定必须显式 `allowWrite: true`；来源事件触发的自动化规则同样默认只读。
+- 飞书只有 verification token、没有 `encryptKey` 时不能创建绑定（请求体里的发起人标识无法验证）；已有绑定在实例降级为 token-only 后也不再授权。
+
+### 已知限制
+
+- 控制台与看板的绑定表单还没有 `actors` 输入，从 UI 建的绑定允许列表为空，事件会被拒；这种绑定目前只能走 API 创建。
+- GitHub 绑定没有会话类型的概念，只按 `sender.login` 判定；issue 与 `issue_comment` 共用 objectId 的粒度问题本版未改。
+- 隔离范围仍只限 worker：planner 继承会话 cwd，reviewer、aggregator 的只读靠 cwd 与 preset 约束。
+- Windows 上文件锁会让少数时序测试偶发失败，CI 只对失败的 job 重跑一次。
+
+验证：1680 项测试全过（0 失败、0 跳过），`npm run check`（测试 + 打包白名单检查）通过。
+
 ## 0.28.9 — 2026-12-14
 
 - `setup` 与 `doctor` 成功后也提示一次 star，规则和 `run` 一致：只在交互终端、非 `--json` 输出时出现，每台机器只提示一次，`TEAMLEAD_NO_TIPS=1` 关闭。
