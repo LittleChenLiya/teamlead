@@ -1322,6 +1322,31 @@ test('release deletes a checkout whose declared artifact is already in the main 
   assert.equal(normalize(await git(repo, ['worktree', 'list', '--porcelain'])).includes(normalize(work.dir)), false)
 })
 
+test('release compares declared artifacts against the repository toplevel, not the session subdirectory', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  // `workspaceBase: 'session'` runs the session in a repository subdirectory
+  // (the monorepo default), while the merge target stays the toplevel. Comparing
+  // against the session directory made every declared artifact look like the
+  // only copy and kept the worktree forever.
+  const session = path.join(repo, 'packages', 'app')
+  await fsp.mkdir(session, { recursive: true })
+  const manager = createWorkspaceManager({ baseDir: session, sleep: () => Promise.resolve() })
+  const work = await manager.prepare({ runId: 'run-subdir', index: 1 })
+  assert.equal(work.ok, true, work.reason)
+  await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), 'delivered\n', 'utf8')
+  await fsp.mkdir(path.join(repo, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(repo, 'dist', 'out.txt'), 'delivered\n', 'utf8')
+
+  const released = await manager.release({
+    dir: work.dir,
+    branch: work.branch,
+    declared: ['dist/out.txt'],
+  })
+  assert.equal(released.released, true, released.detail)
+  assert.equal(normalize(await git(repo, ['worktree', 'list', '--porcelain'])).includes(normalize(work.dir)), false)
+})
+
 test('release names an ignored directory when the full ignored listing overflows', async () => {
   const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
   // `--ignored -uall` prints every file under dist/; the cap turns that into a

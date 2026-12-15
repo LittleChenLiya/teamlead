@@ -4547,6 +4547,26 @@ test('a plain question gets a runtime key the aggregator can cite, leaving one c
   assert.ok(aggregate?.prompt.includes(`key "${item.key}"`), 'the registered key reached the aggregator prompt')
 })
 
+/**
+ * Remove a throwaway repository, retrying a transient unlink error.
+ *
+ * Windows hands out EAGAIN/EBUSY while a git process (or the OS) still holds a
+ * handle, so a single `fsp.rm` is flaky at roughly 1 in 10 runs.
+ *
+ * @param {string} target - directory to remove.
+ */
+async function removeRepo(target) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await fsp.rm(target, { recursive: true, force: true })
+      return
+    } catch (error) {
+      if (attempt >= 5 || !['EAGAIN', 'EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error?.code)) throw error
+      await new Promise(resolve => setTimeout(resolve, 50 * attempt))
+    }
+  }
+}
+
 /** A committed repository whose `.gitignore` hides `dist/`. */
 async function ignoredOutputRepo() {
   const repo = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-ignored-out-'))
@@ -4602,7 +4622,7 @@ test('two workers that declare the same ignored artifact both deliver it to the 
     const listed = await gitIn(repo, ['worktree', 'list', '--porcelain'])
     assert.equal(listed.includes('.superagent'), false, 'both checkouts were released after the merge')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeRepo(repo)
   }
 })
 
@@ -4639,7 +4659,7 @@ test('a binary artifact under an ignored directory survives the harvest', async 
     const row = (finished.workspace.merges ?? []).find(merge => merge.index === 1)
     assert.equal(row.status, 'merged')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeRepo(repo)
   }
 })
 
@@ -4669,6 +4689,6 @@ test('two workers that write different bytes to the same ignored artifact keep t
     assert.ok(conflicted.dir && (await fsp.stat(conflicted.dir)).isDirectory(), 'the losing branch stays reachable')
     assert.equal(finished.status, 'partial')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeRepo(repo)
   }
 })
