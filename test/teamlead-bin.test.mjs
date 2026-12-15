@@ -297,6 +297,140 @@ test('a quick subtask answer is printed before the merged report', async t => {
   assert.ok(report > early, 'the merged report must come after the early answer')
 })
 
+test('the budget flags reject bad values with exit 2, and 0 is a limit of calls, not of minutes', async () => {
+  const { parseArgs } = await import('../bin/teamlead.js')
+  assert.equal(parseArgs(['run', '目标']).maxModelCalls, null)
+  assert.equal(parseArgs(['run', '目标']).maxTokens, null)
+  assert.equal(parseArgs(['run', '目标']).deadlineMinutes, null)
+  assert.equal(parseArgs(['run', '目标', '--max-calls', '0']).maxModelCalls, 0)
+  assert.equal(parseArgs(['run', '目标', '--max-tokens', '0']).maxTokens, 0)
+  assert.equal(parseArgs(['run', '目标', '--deadline', '720']).deadlineMinutes, 720)
+  // `0` on the wall clock is rejected rather than clamped up to one minute.
+  assert.throws(() => parseArgs(['run', '目标', '--deadline', '0']), /--deadline/u)
+
+  for (const [flag, message] of [
+    ['--max-calls', /--max-calls 需要非负整数/u],
+    ['--max-tokens', /--max-tokens 需要非负整数/u],
+    ['--deadline', /--deadline 需要 1 到 720/u],
+  ]) {
+    for (const value of ['-1', '1.5', 'abc', '']) {
+      const { code, stderr } = await startBin('teamlead.js', ['run', '目标', flag, value]).done
+      assert.equal(code, 2, `${flag} ${JSON.stringify(value)} must exit 2\n${stderr}`)
+      assert.match(stderr, message)
+    }
+  }
+  for (const value of ['0', '721', '-1', '1.5']) {
+    const { code, stderr } = await startBin('teamlead.js', ['run', '目标', '--deadline', value]).done
+    assert.equal(code, 2, `--deadline ${value} must exit 2\n${stderr}`)
+    assert.match(stderr, /--deadline 需要 1 到 720/u)
+  }
+  const missing = await startBin('teamlead.js', ['run', '目标', '--max-calls']).done
+  assert.equal(missing.code, 2, missing.stderr)
+  assert.match(missing.stderr, /--max-calls 需要一个值/u)
+})
+
+test('the usage text states what each budget actually counts', async () => {
+  const { code, stdout, stderr } = await startBin('teamlead.js', ['--help']).done
+  assert.equal(code, 0, stderr)
+  // Semantics a user cannot infer from the flag name alone: call count includes
+  // planning and repairs, tokens depend on reported usage, the deadline is one
+  // execution window, and a resume cannot raise either ceiling.
+  assert.match(stdout, /包含规划尝试和修复重试/u)
+  assert.match(stdout, /--max-calls 2 很可能是\s*\n?\s*「规划 \+ 1 个子任务」/u)
+  assert.match(stdout, /自定义命令通常不上报，token 闸不会生效/u)
+  assert.match(stdout, /deadline 是单次执行窗口，不是整个 run 的总时长/u)
+  assert.match(stdout, /在 resume 时只能收紧不能放宽/u)
+})
+
+test('--max-calls 2 stops a multi-subtask run early instead of finishing it', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const { code, stdout, stderr } = await startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+    '--no-preflight',
+    '--max-calls', '2',
+  ], { env: { ...process.env, FAKE_PLAN_MODE: 'multi' } }).done
+  // A budget stop is a notice, not a success: the run ends below `completed`.
+  assert.equal(code, 1, stderr)
+  assert.match(stdout, /原因：model-call budget reached \(2\/2 calls\)/u)
+  // The merged text report lists the subtask the cap starved; the budget line
+  // itself is printed by the CLI because `lib/report.js` is out of scope here.
+  assert.match(stdout, /未交付/u)
+
+  const id = /已开始 (\S+)/u.exec(stderr)?.[1]
+  assert.ok(id, `no run id in:\n${stderr}`)
+  const listed = await startBin('teamlead.js', ['status', id, '--json', '--state-dir', stateDir]).done
+  // `status` on a terminal run reports through the same exit code as `run`.
+  assert.equal(listed.code, 1, listed.stderr)
+  const run = JSON.parse(listed.stdout)
+  assert.match(run.budgetStop.detail, /model-call budget reached/u)
+  // Two spawns are the planner plus one worker, not two workers.
+  assert.equal(run.counters.spawns, 2)
+  assert.notEqual(run.status, 'completed')
+  assert.equal(run.limits.maxModelCalls, 2)
+})
+
+test('high budget flags are wired into the run limits', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const { done } = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+    '--no-preflight',
+    '--max-calls', '50',
+    '--max-tokens', '1000000',
+    '--deadline', '5',
+    '--json',
+  ])
+  const { code, stdout, stderr } = await done
+  assert.equal(code, 0, stderr)
+  const run = JSON.parse(stdout)
+  assert.equal(run.status, 'completed', run.error ?? '')
+  assert.equal(run.limits.maxModelCalls, 50)
+  assert.equal(run.limits.maxTokens, 1000000)
+  assert.equal(run.limits.deadlineMinutes, 5)
+})
+
+test('resume cannot widen a call budget the run was stopped under', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const first = await startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+    '--no-preflight',
+    '--max-calls', '2',
+    '--json',
+  ], { env: { ...process.env, FAKE_PLAN_MODE: 'multi' } }).done
+  assert.equal(first.code, 1, first.stderr)
+  const stopped = JSON.parse(first.stdout)
+  assert.notEqual(stopped.status, 'completed')
+
+  // Raising the flag on resume is the thing the usage text warns about: the run
+  // keeps the ceiling it started under, so the budget stop holds.
+  const resumed = await startBin('teamlead.js', [
+    'resume', stopped.id,
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '120',
+    '--no-preflight',
+    '--max-calls', '100',
+    '--json',
+  ]).done
+  assert.equal(resumed.code, 1, resumed.stderr)
+  const run = JSON.parse(resumed.stdout)
+  assert.equal(run.limits.maxModelCalls, 2)
+  assert.equal(run.overrides.maxModelCalls, 2)
+  assert.notEqual(run.status, 'completed')
+})
+
 test('an unknown flag stops the MCP entry point with a usage message on stderr', async () => {
   const { done } = startBin('teamlead-mcp.js', ['--nope', 'x'], { input: '' })
   const { code, stdout, stderr } = await done
