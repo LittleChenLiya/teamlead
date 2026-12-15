@@ -152,7 +152,7 @@ No vale la pena para encargos que se resuelven con una sola llamada al modelo, p
 ## Requisitos del entorno
 
 - Node `>= 22.15.0`.
-- DeepSeek Harness `>= 0.2.2-rc.1 < 0.3.0`, con el base bundle (`tools`, `agents`, `subagents`).
+- DeepSeek Harness `>= 0.2.2-rc.1 < 0.4.0-0`, con el base bundle (`tools`, `agents`, `subagents`). La 0.3.x solo se acepta por la forma de la interfaz: todavía no se ha ejecutado una ejecución completa contra un host 0.3.0 real. Los puntos a comprobar están en la [lista de compatibilidad del host](docs/host-compat.md).
 - Una ruta de modelo capaz de llamar herramientas, con la key ya puesta en el entorno.
 
 ## Configuración
@@ -1228,7 +1228,7 @@ Medido en un host real: con dos workers dormidos en una llamada al modelo que ig
 | Lo que ves | Significado | Qué hacer |
 | --- | --- | --- |
 | La herramienta `superagent_*` no existe | La línea del bundle no está montada, o el host se niega a cargar el plugin. | Ejecuta `--dump-config` para revisar el bloque `@xiangyixie/teamlead`; reinstala con `dsh plugin --profile <p> add @xiangyixie/teamlead` y busca líneas `[dsh-superagent]` en el log del host. |
-| `Cannot find module .../lib/control.js` (o `watch.js` / `report.js` / `wizard.js`), o `[dsh-superagent] dsh-superagent failed to load because a file it imports is missing: ...` en el log del host | La copia de ese profile está incompleta: un `add` interrumpido deja una extracción a medias. Los puntos de entrada desde 0.14.3 indican directamente qué archivo falta. El paquete publicado no es la causa: cada versión incluye los treinta y cuatro archivos de `lib/`. | Elimina el directorio del plugin bajo `node_modules` del profile (el `@xiangyixie/teamlead` con scope, o el `dsh-superagent` sin scope que deja una instalación antigua por tarball), y reinstala con el mismo comando `add`, incluyendo la versión. No copies archivos a mano. |
+| `Cannot find module .../lib/control.js` (o `watch.js` / `report.js` / `wizard.js`), o `[dsh-superagent] dsh-superagent failed to load because a file it imports is missing: ...` en el log del host | La copia de ese profile está incompleta: un `add` interrumpido deja una extracción a medias. Los puntos de entrada desde 0.14.3 indican directamente qué archivo falta. El paquete publicado no es la causa: cada versión incluye todos los módulos de `lib/` que figuran en la lista de archivos publicados. | Elimina el directorio del plugin bajo `node_modules` del profile (el `@xiangyixie/teamlead` con scope, o el `dsh-superagent` sin scope que deja una instalación antigua por tarball), y reinstala con el mismo comando `add`, incluyendo la versión. No copies archivos a mano. |
 | `[error] the model provider rejected the API key` | Falta la variable de entorno de la key en el proceso que arranca el host. | Exporta `DEEPSEEK_API_KEY` (la ruta por defecto) o la variable que declare tu ruta, y reinicia `dsh`. |
 | `MISSING_CREDENTIAL ... no API key for provider route "..."` | La ruta del profile no tiene credenciales en el entorno. | Define la variable de entorno correspondiente a esa ruta y reinicia. La línea de error indica el nombre de la ruta; guíate por ella, no por este documento. |
 | `[error] the subagent service is unavailable` | El profile no tiene el servicio `subagents`, y el plugin no tiene nada que lanzar. | Usa un profile basado en el base bundle (el `web` o `headless` de la imagen original), o añade el plugin de subagentes a ese profile. |

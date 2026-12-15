@@ -179,7 +179,7 @@ export DEEPSEEK_API_KEY=sk-...      # PowerShell: $env:DEEPSEEK_API_KEY="sk-..."
 ## 環境要件
 
 - Node `>= 22.15.0`。
-- DeepSeek Harness `>= 0.2.2-rc.1 < 0.3.0`、かつ base bundle（`tools`、`agents`、`subagents`）を含むこと。
+- DeepSeek Harness `>= 0.2.2-rc.1 < 0.4.0-0`、かつ base bundle（`tools`、`agents`、`subagents`）を含むこと。0.3.x はインターフェース形状でのみ互換扱いで、実 0.3.0 ホストでの完全な run は未実施です。確認項目は[ホスト互換点リスト](docs/host-compat.md)にあります。
 - ツールを呼び出せるモデルルートがあり、key が環境に入っていること。
 
 ## 設定
@@ -1022,7 +1022,7 @@ owner が時間内に応答しない場合、返信は `cancelled` ではなく 
 | 表示されるもの | 意味 | 対処 |
 | --- | --- | --- |
 | `superagent_*` ツールが存在しない | bundle 行がマウントされていない、またはホストがプラグインの読み込みを拒否した。 | `--dump-config` を実行して `@xiangyixie/teamlead` ブロックを確認し、`dsh plugin --profile <p> add @xiangyixie/teamlead` で再インストールし、ホストログで `[dsh-superagent]` 行を探す。 |
-| `Cannot find module .../lib/control.js`（または `watch.js` / `report.js` / `wizard.js`）、またはホストログの `[dsh-superagent] dsh-superagent failed to load because a file it imports is missing: ...` | その profile のコピーが不完全です。中断された `add` が壊れた展開結果を残します。0.14.3 以降のエントリは欠けているファイルを直接名指しします。公開パッケージが原因ではありません。各バージョンは34個すべての `lib/` ファイルを伴います。 | profile の `node_modules` 下のそのプラグインディレクトリ（スコープ付きの `@xiangyixie/teamlead`、または古い tarball インストールが残したスコープなしの `dsh-superagent`）を削除し、同じ `add` コマンドでバージョン番号を付けて再インストールする。手作業でファイルをコピーしない。 |
+| `Cannot find module .../lib/control.js`（または `watch.js` / `report.js` / `wizard.js`）、またはホストログの `[dsh-superagent] dsh-superagent failed to load because a file it imports is missing: ...` | その profile のコピーが不完全です。中断された `add` が壊れた展開結果を残します。0.14.3 以降のエントリは欠けているファイルを直接名指しします。公開パッケージが原因ではありません。各バージョンは公開ファイル一覧にある `lib/` のモジュールをすべて含みます。 | profile の `node_modules` 下のそのプラグインディレクトリ（スコープ付きの `@xiangyixie/teamlead`、または古い tarball インストールが残したスコープなしの `dsh-superagent`）を削除し、同じ `add` コマンドでバージョン番号を付けて再インストールする。手作業でファイルをコピーしない。 |
 | `[error] the model provider rejected the API key` | ホストを起動したプロセスに key 環境変数がない。 | `DEEPSEEK_API_KEY`（デフォルトルート）またはあなたのルートが宣言する変数を export して `dsh` を再起動する。 |
 | `MISSING_CREDENTIAL ... no API key for provider route "..."` | profile のルートに環境内の資格情報がない。 | そのルートに対応する環境変数を設定して再起動する。エラー行にルート名が書かれているので、それに従い、本文に従わない。 |
 | `[error] the subagent service is unavailable` | profile に `subagents` サービスがなく、プラグインが spawn するものがない。 | base bundle ベースの profile（原版イメージの `web` または `headless`）を使うか、その profile に subagent プラグインを追加する。 |
