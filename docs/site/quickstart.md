@@ -1,7 +1,7 @@
 # 从零到跑通第一个 run
 
 面向第一次装这个插件的人。每一步都给出命令和"应该看到什么"；命令可以直接照抄。
-版本按 `0.25.0` 写。文中出现的 run id、token 数和费用来自仓库内的真实运行记录，
+版本按 `0.28.9` 写。文中出现的 run id、token 数和费用来自仓库内的真实运行记录，
 你自己的数字会不一样。
 
 > 约定：下面用 `dsh` 指代宿主命令。如果 `dsh` 不在 `PATH` 上，把它换成
@@ -16,7 +16,9 @@
 node -v
 ```
 
-应该是 `v24.9.0` 或更高。宿主本身低于这个版本会拒绝启动，插件跟着拒绝。
+插件自己要求 Node `>= 22.15.0`，但宿主的要求更严：本文用的 `dsh@0.2.2-rc.1`
+要求 Node `>= 24.9.0`，0.3.x 要求 `^24.22.3 || >=26.13.1`。所以按本文走，要用
+v24.9.0 以上；宿主的版本低于它自己的下限会拒绝启动，插件跟着用不了。
 
 ```bash
 npx @deepseek-ai/dsh@0.2.2-rc.1 --version
@@ -30,7 +32,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.1 --version
 ## 第 2 步：把插件装进一个 profile
 
 ```bash
-dsh plugin --profile web add @xiangyixie/dsh-superagent@0.25.0
+dsh plugin --profile web add @xiangyixie/teamlead@0.28.9
 ```
 
 `web` 换成你实际用的 profile（`headless` 也可以）。三个容易踩的点：
@@ -45,7 +47,7 @@ dsh plugin --profile web add @xiangyixie/dsh-superagent@0.25.0
 
 ```bash
 npm pack
-dsh plugin --profile web add ./xiangyixie-dsh-superagent-0.25.0.tgz
+dsh plugin --profile web add ./xiangyixie-teamlead-0.28.9.tgz
 ```
 
 ---
@@ -59,15 +61,15 @@ dsh --profile web --dump-config
 在输出里找这两行：
 
 ```yaml
-# == @xiangyixie/dsh-superagent
+# == @xiangyixie/teamlead
 - id: superagent
-  name: @xiangyixie/dsh-superagent
+  name: @xiangyixie/teamlead
 ```
 
 找不到这个块，说明包装上了但没挂载，工具不会存在。再确认一下实际落地的版本：
 
 ```bash
-npm ls --prefix ~/.dsh/profiles/web @xiangyixie/dsh-superagent
+npm ls --prefix ~/.dsh/profiles/web @xiangyixie/teamlead
 ```
 
 （Windows 上是 `%USERPROFILE%\.dsh\profiles\web`；如果你设了 `DSH_HOME`，
@@ -98,10 +100,12 @@ profile 指向别的路由时，变量名跟着路由变（DashScope 是 `DASHSC
 state 目录：
 
 ```text
-[dsh-superagent] registered 6 tools; state C:\Users\you\.dsh\state\superagent
+[dsh-superagent] registered 15 tools; state C:\Users\you\.dsh\state\superagent
 ```
 
-只看到别的东西、没有 `[dsh-superagent]` 行，去宿主日志里搜这个前缀。
+工具数随启用的模块变化（默认 14 或 15，开了 ontology 再加 1），关键不是数字，而是有这一行。
+只看到别的东西、没有 `[dsh-superagent]` 行，去宿主日志里搜这个前缀（前缀在改名为 teamlead
+之后没有变，仍用于日志与状态目录）。
 
 ---
 
@@ -154,12 +158,12 @@ report:
 另开一个终端，不需要连会话，也不需要宿主还活着：
 
 ```bash
-PKG="${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@xiangyixie/dsh-superagent"
+PKG="${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@xiangyixie/teamlead"
 node "$PKG/bin/watch.js"
 ```
 
 ```powershell
-$PKG = "$HOME\.dsh\profiles\web\node_modules\@xiangyixie\dsh-superagent"
+$PKG = "$HOME\.dsh\profiles\web\node_modules\@xiangyixie\teamlead"
 node "$PKG\bin\watch.js"
 ```
 
@@ -264,5 +268,5 @@ run 接着跑到 `completed`，累计花销是两次的和，规划不会重做�
 | `the model provider rejected the API key` | key 不在启动宿主的那个进程里，或者 profile 用的不是这个变量名。 |
 | `cost: not computed — no price configured for X` | 不是错误。把 `usage:` 行里的模型 id 抄进 `pricing` 就有了。 |
 
-完整的错误表在 [README 的 Troubleshooting](../../README.md#troubleshooting)；
+完整的错误表在 [README 的故障排查](../../README.zh.md#故障排查)；
 每个数字背后的验收记录在 [docs/DONE.md](../DONE.md)。

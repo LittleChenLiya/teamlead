@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.28.9 — 2026-12-14
+
+- `setup` 与 `doctor` 成功后也提示一次 star，规则和 `run` 一致：只在交互终端、非 `--json` 输出时出现，每台机器只提示一次，`TEAMLEAD_NO_TIPS=1` 关闭。
+- CI 里的 GitHub Actions 全部钉到 commit SHA；新增 dependabot 配置盯 npm 与 actions。
+
+## 0.28.8 — 2026-12-14
+
+- 成功跑完一次 `run` 后提示一次 star：只在交互终端、非 JSON 输出时出现，标记写进状态目录，同一台机器不再重复，`TEAMLEAD_NO_TIPS=1` 可关掉。
+- 宿主验收新增不需要模型登录的 `--mode setup`：核对备份与安装前逐字节一致、第二次 `setup` 不改变配置字节、`--no-agents-md` 不动已有说明文件、CRLF 保留，以及别的 MCP 服务与 Claude 项目级配置不被覆盖。
+- 宿主验收把 Codex 网关失败单独分类：只解析结构化 turn 错误与模型端点响应，去掉 query string，并为 MCP 403 补了反向用例。
+
+## 0.28.7 — 2026-12-12
+
+- `teamlead demo` 的示例目标按语言本地化，`TEAMLEAD_LANG` / `LC_ALL` / `LANG` 决定中英文；开始前先跑一次后端预检，没登录就直说原因，不再等一条注定失败的 run。
+
+## 0.28.6 — 2026-12-12
+
+- README 增加 Awesome MCP Servers 收录徽章。
+- CI 等 npm 上的版本真正可见后再发布 MCP Registry 元数据，避免把还不存在的版本注册出去。
+
+## 0.28.5 — 2026-12-12
+
+- 修复 `teamlead demo` 只做规划不真跑：现在按一次真实 run 执行，子任务照常跑、声明产物照常核对。
+
+## 0.28.4 — 2026-12-12
+
+- 新增 `teamlead demo`：一个只读的仓库导览示例，读当前仓库同时查三件事（模块与入口、发布流程、测试命令与新环境坑），结论写在回答里，不改任何文件。
+
+## 0.28.3 — 2026-12-12
+
+- npm 页面与 MCP 目录默认展示英文 README（`README.md`），完整手册仍在 `README.zh.md`。
+- 增加 MCP Registry、Glama 收录徽章；插件市场用的截图清单写进 `screenshots.json`。
+- 修复 Claude Code 插件清单版本比 `package.json` 落后一个版本的问题。
+
+## 0.28.2 — 2026-12-12
+
+- 新增 `server.json`，作为官方 MCP Registry 的元数据。包里有八个 bin，`npx -y @xiangyixie/teamlead` 会起 CLI，所以用 `packageArguments` 钉住 `mcp` 子命令，注册到的是 stdio MCP server。
+- 图标内嵌位图降到 192px（98209 字节），不再超过 DSH 对插件图标的 256 KiB 上限。
+- 修复宿主路径解析：`resolveHostPath` 收了 `platform` 参数却仍按本机 `path` 解析，在 Linux 上会把 `C:\Users\alice` 解析成工作目录下的一条相对路径；`resolveSetupPaths` 也补上同样的平台分支。
+- CI 支持用 OIDC 把发布元数据推到官方 MCP Registry。
+
 ## 0.28.1 — 2026-12-08
 
 - Node 下限从 `>=24.9.0` 放宽到 `>=22.15.0`。真实下限是 22.15：`lib/usage.js` 要解 zstd 会话日志，而 `zlib.zstdDecompressSync` 从 22.15 才有，再低就静默读不出用量。

@@ -151,8 +151,8 @@ export DEEPSEEK_API_KEY=sk-...      # PowerShell: $env:DEEPSEEK_API_KEY="sk-..."
 
 ## 환경 요구 사항
 
-- Node `>= 22.15.0`.
-- DeepSeek Harness `>= 0.2.2-rc.1 < 0.3.0`, 그리고 base bundle(`tools`, `agents`, `subagents`) 포함.
+- Node `>= 22.15.0`. 호스트 없이 단독으로 돌릴 때의 하한입니다. 호스트 자체의 Node 요구 사항은 더 엄격하며(`dsh@0.2.2-rc.1`은 `>= 24.9.0`, 0.3.x는 `^24.22.3 || >=26.13.1`), 호스트 안에서 쓸 때는 호스트의 하한을 따르세요.
+- DeepSeek Harness `>= 0.2.2-rc.1 < 0.4.0-0`, 그리고 base bundle(`tools`, `agents`, `subagents`) 포함. 0.3.x는 인터페이스 모양으로만 호환하며 실제 0.3.0 호스트에서의 전체 run은 아직 검증하지 않았습니다. 확인 항목은 [호스트 호환점 목록](docs/host-compat.md)에 있습니다.
 - 도구를 호출할 수 있는 모델 라우트 하나, 그리고 key가 환경에 들어가 있을 것.
 
 ## 구성
@@ -1227,7 +1227,7 @@ owner가 제때 응답하지 않으면, 응답은 `cancelled`가 아니라
 | 당신이 보는 것 | 의미 | 어떻게 할까 |
 | --- | --- | --- |
 | `superagent_*` 도구가 없음 | bundle 행이 붙지 않았거나, 호스트가 플러그인 로드를 거부함. | `--dump-config`를 실행해 `@xiangyixie/teamlead` 블록을 확인하고, `dsh plugin --profile <p> add @xiangyixie/teamlead`로 재설치하며, 호스트 로그에서 `[dsh-superagent]` 행을 찾으세요. |
-| `Cannot find module .../lib/control.js`(또는 `watch.js` / `report.js` / `wizard.js`), 또는 호스트 로그의 `[dsh-superagent] dsh-superagent failed to load because a file it imports is missing: ...` | 그 profile의 사본이 불완전함 — 중단된 `add`가 결함 있는 압축 해제를 남김. 0.14.3부터의 진입점은 누락된 파일을 직접 지목함. 배포된 패키지가 원인은 아님: 모든 버전이 서른네 개 `lib/` 파일을 모두 포함함. | profile의 `node_modules` 아래 그 플러그인 디렉터리(scope가 있는 `@xiangyixie/teamlead`, 또는 이전 tarball 설치가 남긴 scope 없는 `dsh-superagent`)를 삭제하고, 같은 `add` 명령으로 버전 번호를 붙여 재설치하세요. 파일을 손으로 복사해 넣지 마세요. |
+| `Cannot find module .../lib/control.js`(또는 `watch.js` / `report.js` / `wizard.js`), 또는 호스트 로그의 `[dsh-superagent] dsh-superagent failed to load because a file it imports is missing: ...` | 그 profile의 사본이 불완전함 — 중단된 `add`가 결함 있는 압축 해제를 남김. 0.14.3부터의 진입점은 누락된 파일을 직접 지목함. 배포된 패키지가 원인은 아님: 모든 버전이 공개 파일 목록에 있는 `lib/` 모듈을 모두 포함함. | profile의 `node_modules` 아래 그 플러그인 디렉터리(scope가 있는 `@xiangyixie/teamlead`, 또는 이전 tarball 설치가 남긴 scope 없는 `dsh-superagent`)를 삭제하고, 같은 `add` 명령으로 버전 번호를 붙여 재설치하세요. 파일을 손으로 복사해 넣지 마세요. |
 | `[error] the model provider rejected the API key` | 호스트를 시작한 그 프로세스에 key 환경 변수가 없음. | `DEEPSEEK_API_KEY`(기본 라우트) 또는 당신의 라우트가 선언한 변수를 export한 뒤 `dsh`를 재시작하세요. |
 | `MISSING_CREDENTIAL ... no API key for provider route "..."` | profile의 라우트에 환경에 자격 증명이 없음. | 그 라우트에 해당하는 환경 변수를 설정하고 재시작하세요. 오류 행에 라우트 이름이 적혀 있으니 그것을 기준으로 하고, 이 문서를 따르지 마세요. |
 | `[error] the subagent service is unavailable` | profile에 `subagents` 서비스가 없어 플러그인이 spawn할 것이 없음. | base bundle 기반 profile(원본 이미지의 `web` 또는 `headless`)을 쓰거나, 그 profile에 subagent 플러그인을 추가하세요. |

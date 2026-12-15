@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dsh-superagent — 一个目标，并行子任务，一份合并报告</title>
+<title>teamlead — 一个目标，并行子任务，一份合并报告</title>
 <style>
   :root {
     --paper: #fbfaf7;
@@ -167,16 +167,16 @@
 <div class="wrap">
 
 <header>
-  <p class="eyebrow">dsh-superagent · DeepSeek Harness 插件</p>
+  <p class="eyebrow">teamlead · DeepSeek Harness 插件 / CLI / MCP server</p>
   <h1>一个目标进去，模型拆成并行子任务，一份报告出来。</h1>
   <p class="lede">
-    dsh-superagent 给 DeepSeek Harness 补上"长时任务"这一段：一次调用拿到目标，
-    由模型规划成互不依赖的子任务，默认三个子代理同时跑，结果合并成一份报告。
+    teamlead 给 DeepSeek Harness 补上"长时任务"这一段：一次调用拿到目标，
+    由模型规划成互不依赖的子任务，默认四个子代理同时跑，结果合并成一份报告。
     run 的状态和花销写在磁盘上，宿主进程被杀掉之后还能接着跑。
   </p>
   <div class="facts">
     <span>Node ≥ 22.15.0</span>
-    <span>dsh ≥ 0.2.2-rc.1 &lt; 0.3.0</span>
+    <span>dsh ≥ 0.2.2-rc.1 &lt; 0.4.0-0</span>
     <span>零运行时依赖</span>
     <span>MIT 许可</span>
     <span>个人项目，与 DeepSeek 无关</span>
@@ -331,7 +331,7 @@ cost: ¥0.1016 (estimate; all models priced)</code></pre>
 <section>
   <h2><span class="num">03</span>安装</h2>
   <div class="install">
-    <pre><code>dsh plugin --profile web add @xiangyixie/dsh-superagent@0.9.3</code></pre>
+    <pre><code>dsh plugin --profile web add @xiangyixie/teamlead@0.28.9</code></pre>
     <p class="note" style="border:0;padding:0">
       行里的版本号只是本页写作时的值，<strong>以 README 的固定安装行为准</strong>。
       必须写版本号：不写时 pnpm 的最小发布年龄策略会跳过刚发布的版本，装到一个旧的却报告成功。
@@ -340,7 +340,7 @@ cost: ¥0.1016 (estimate; all models priced)</code></pre>
   </div>
   <p style="margin-top:16px">装完用 <code>dsh --profile web --dump-config</code> 确认有下面两行，否则插件装了但没挂载，工具不会存在：</p>
   <pre><code>- id: superagent
-  name: @xiangyixie/dsh-superagent</code></pre>
+  name: @xiangyixie/teamlead</code></pre>
   <p>从零跑通第一个任务的分步操作在 <a href="quickstart.md">quickstart.md</a>。</p>
 </section>
 
@@ -359,15 +359,15 @@ cost: ¥0.1016 (estimate; all models priced)</code></pre>
       </tr>
       <tr>
         <td class="n">中间需要人工审批</td>
-        <td>没有中途暂停等确认的通道。子任务可以留一条 <code>attention</code> 提问，但那是在 run 结束前后送达，不是审批门。</td>
+        <td>审批卡只对越过工作区边界、需要提权一类的动作出现，卡片写明来源、工具、路径和理由；不回答超过 10 分钟按取消处理，不会自动批准。没有"任何一步都能停下来等人确认"的通用审批门。</td>
       </tr>
       <tr>
         <td class="n">需要多级委派</td>
         <td>子代理深度固定为 1，worker 不能再开 worker。这是宿主强制执行的，不是提示词约束。</td>
       </tr>
       <tr>
-        <td class="n">想要宿主内的面板或仪表盘</td>
-        <td>插件不加 UI、不改宿主代码，对外只有 <code>superagent_*</code> 工具。面板是另一个终端里的只读工具，不是产品界面。</td>
+        <td class="n">需要多人或远程访问</td>
+        <td>控制台和任务看板只监听 <code>127.0.0.1</code>，每次启动换一个 token，非回环 Host 头直接拒绝。没有托管服务、账号体系和远程模式。</td>
       </tr>
       <tr>
         <td class="n">需要隔离或沙箱</td>
@@ -378,7 +378,7 @@ cost: ¥0.1016 (estimate; all models priced)</code></pre>
 </section>
 
 <footer>
-  <p>dsh-superagent 是个人项目，与 DeepSeek 及 DeepSeek Harness 维护者无关，MIT 许可。</p>
+  <p>teamlead 是个人项目，与 DeepSeek 及 DeepSeek Harness 维护者无关，MIT 许可。</p>
   <p>
     本页引用的数字都来自仓库内记录：
     <a href="../e2e-2026-11-14.md">docs/e2e-2026-11-14.md</a>（真实宿主运行）、
