@@ -20,6 +20,7 @@ async function fixture(t) {
   let restoreError = null
   let setError = null
   let createdPath = null
+  let repositoryRoot = null
   const worktrees = {
     async create(agent, request) {
       calls.create.push({ agent, request })
@@ -27,7 +28,12 @@ async function fixture(t) {
       const dir = createdPath ?? path.join(boundary, '.agents', 'worktrees', request.name)
       await fsp.mkdir(dir, { recursive: true })
       cwd = dir
-      return { path: dir, branch: request.name, baseCommit: BASE_COMMIT, repositoryRoot: boundary }
+      return {
+        path: dir,
+        branch: request.name,
+        baseCommit: BASE_COMMIT,
+        repositoryRoot: repositoryRoot ?? boundary,
+      }
     },
     async restore(agent, request) {
       calls.restore.push({ agent, request })
@@ -72,6 +78,7 @@ async function fixture(t) {
     failSet(error) { setError = error },
     returnPath(dir) { createdPath = dir },
     moveCwd(dir) { cwd = dir },
+    setRepositoryRoot(dir) { repositoryRoot = dir },
   }
 }
 
@@ -282,4 +289,56 @@ test('invalid state fails closed and dispose performs no host operation', async 
   assert.equal(manager.baseDir, f.boundary)
   assert.equal(manager.dispose(), undefined)
   assert.equal(f.calls.create.length + f.calls.restore.length + f.calls.set.length, 0)
+})
+
+test('uncommittedArtifacts reaches the local manager so the release gate is not skipped', async t => {
+  const f = await fixture(t)
+  const created = await f.manager().prepare({ ...spec, parent: f.parent })
+  const asked = []
+  f.localManager.uncommittedArtifacts = async request => {
+    asked.push(request)
+    return { ok: true, files: ['dist/out.txt'], skipped: [] }
+  }
+
+  const verdict = await f.manager().uncommittedArtifacts({
+    dir: created.dir,
+    artifacts: ['dist/out.txt'],
+  })
+  assert.deepEqual(verdict.files, ['dist/out.txt'])
+  // The recorded repository root is pinned as the comparison base, so the
+  // delivered check never falls back to the session directory.
+  assert.deepEqual(asked, [{
+    dir: created.dir,
+    artifacts: ['dist/out.txt'],
+    base: f.boundary,
+  }])
+
+  // A checkout outside the sandbox boundary is refused instead of inspected,
+  // and a refusal is reported as "cannot tell", never as "nothing present".
+  const escaped = await f.manager().uncommittedArtifacts({ dir: f.temporary, artifacts: ['dist/out.txt'] })
+  assert.equal(escaped.ok, false)
+  assert.match(escaped.reason, /outside the sandbox boundary/)
+  assert.equal(asked.length, 1)
+})
+
+test('a host repository root that differs from the session directory is the comparison base', async t => {
+  const f = await fixture(t)
+  // A host worktree can belong to a repository other than the session directory
+  // (monorepo subdirectory, or a checkout outside the boundary). The recorded
+  // repositoryRoot is authoritative for the delivered check.
+  const repositoryRoot = path.join(f.temporary, 'other-repo')
+  await fsp.mkdir(repositoryRoot)
+  f.setRepositoryRoot(repositoryRoot)
+  const created = await f.manager().prepare({ ...spec, parent: f.parent })
+  const asked = []
+  f.localManager.uncommittedArtifacts = async request => {
+    asked.push(request)
+    return { ok: true, files: [], skipped: [] }
+  }
+
+  await f.manager().uncommittedArtifacts({ dir: created.dir, artifacts: ['dist/out.txt'] })
+  assert.equal(asked[0].base, repositoryRoot)
+
+  await f.manager().release({ dir: created.dir, branch: created.branch, declared: ['dist/out.txt'] })
+  assert.equal(f.calls.release[0].base, repositoryRoot)
 })

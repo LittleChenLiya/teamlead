@@ -1280,3 +1280,88 @@ test('describeWorkspace explains an unavailable environment and an empty record'
     /not merged — the run stopped before merging/,
   )
 })
+
+test('release refuses to delete a declared artifact that exists only in the checkout', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-release-only', index: 1 })
+  await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), 'only here\n', 'utf8')
+
+  // A harvest that failed to see the ignored file would pass the declaration
+  // here with nothing committed. "The caller listed it" is not evidence that
+  // the file was delivered, so the only copy keeps the checkout.
+  const released = await manager.release({
+    dir: work.dir,
+    branch: work.branch,
+    declared: ['dist/out.txt'],
+  })
+  assert.equal(released.released, false)
+  assert.deepEqual(released.files, ['dist/out.txt'])
+  assert.equal(await fsp.readFile(path.join(work.dir, 'dist', 'out.txt'), 'utf8'), 'only here\n')
+  assert.match(await git(repo, ['branch', '--list', work.branch]), /superagent\/run-release-only-w1$/m)
+})
+
+test('release deletes a checkout whose declared artifact is already in the main checkout', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  const manager = managerFor(repo)
+  const work = await manager.prepare({ runId: 'run-release-copied', index: 1 })
+  await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), 'delivered\n', 'utf8')
+  // The user followed the printed instruction and copied the file out, so the
+  // checkout holds a duplicate and not the only copy.
+  await fsp.mkdir(path.join(repo, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(repo, 'dist', 'out.txt'), 'delivered\n', 'utf8')
+
+  const released = await manager.release({
+    dir: work.dir,
+    branch: work.branch,
+    declared: ['dist/out.txt'],
+  })
+  assert.equal(released.released, true, released.detail)
+  assert.equal(normalize(await git(repo, ['worktree', 'list', '--porcelain'])).includes(normalize(work.dir)), false)
+})
+
+test('release compares declared artifacts against the repository toplevel, not the session subdirectory', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  // `workspaceBase: 'session'` runs the session in a repository subdirectory
+  // (the monorepo default), while the merge target stays the toplevel. Comparing
+  // against the session directory made every declared artifact look like the
+  // only copy and kept the worktree forever.
+  const session = path.join(repo, 'packages', 'app')
+  await fsp.mkdir(session, { recursive: true })
+  const manager = createWorkspaceManager({ baseDir: session, sleep: () => Promise.resolve() })
+  const work = await manager.prepare({ runId: 'run-subdir', index: 1 })
+  assert.equal(work.ok, true, work.reason)
+  await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(work.dir, 'dist', 'out.txt'), 'delivered\n', 'utf8')
+  await fsp.mkdir(path.join(repo, 'dist'), { recursive: true })
+  await fsp.writeFile(path.join(repo, 'dist', 'out.txt'), 'delivered\n', 'utf8')
+
+  const released = await manager.release({
+    dir: work.dir,
+    branch: work.branch,
+    declared: ['dist/out.txt'],
+  })
+  assert.equal(released.released, true, released.detail)
+  assert.equal(normalize(await git(repo, ['worktree', 'list', '--porcelain'])).includes(normalize(work.dir)), false)
+})
+
+test('release names an ignored directory when the full ignored listing overflows', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'dist/\n' })
+  // `--ignored -uall` prints every file under dist/; the cap turns that into a
+  // size problem. `--ignored=matching` collapses the directory into one entry,
+  // so the checkout is kept for a reason the user can act on.
+  const manager = createWorkspaceManager({ baseDir: repo, sleep: () => Promise.resolve(), maxBuffer: 4 * 1024 })
+  const work = await manager.prepare({ runId: 'run-ignored-cap', index: 1 })
+  await fsp.mkdir(path.join(work.dir, 'dist'), { recursive: true })
+  for (let index = 0; index < 200; index++) {
+    await fsp.writeFile(path.join(work.dir, 'dist', `${'x'.repeat(60)}-${index}.txt`), 'x\n', 'utf8')
+  }
+
+  const released = await manager.release({ dir: work.dir, branch: work.branch })
+  assert.equal(released.released, false)
+  assert.deepEqual(released.files, ['dist/'])
+  assert.match(released.detail, /dist\//)
+  assert.doesNotMatch(released.detail, /maxBuffer|output cap/)
+})
