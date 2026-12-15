@@ -807,3 +807,54 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 3. **删除保护失败没有单测**：红队建议 3 的 `fsp.rm` 失败分支只做了人工复核；要覆盖得给 `createWorkspaceManager` 注入 `fs`，属于测试基建改动。
 4. **只查分支 tip 的 diff**（沿用第 6 轮未决 4）：历史提交里出现又删除的密钥不会触发拦截。
 5. **其它语言 README 未同步**：本轮只改 `README.zh.md`，`README.md` / `README.en.md` / `README.es.md` / `README.ja.md` / `README.ko.md` 的守卫与 auto 段落仍是旧描述。
+
+## 冲刺总结（第 1–8 轮）
+
+### 有效工时
+
+约 8 小时（按各轮实际动手与返工计，不含等待 CI / 审查）。
+
+### 已完成项
+
+| 轮次 | PR | 合并 commit | 内容 | 测试数 |
+| --- | --- | --- | --- | --- |
+| 1 | #23 | `5ce7c4d` | 发布工作流加版本校验与 dry-run 门禁 | 1565 → 1571 |
+| 2 | #24 | `b5aca3d` | 入站飞书通道的身份边界（actors / chatTypes / allowWrite） | 1571 → 1580 |
+| 3 | #26 | `c42cd0a` | worktree 保留被 git 忽略的声明产物 | 1580 → 1610 |
+| 4 | #27 | `7ec5438` | 市场客户端按 includePrerelease 语义判定引擎范围 | 1610 → 1613 |
+| 5 | #28 | `d4c817a` | phase-admission 补齐未覆盖路径，修 `withState` 空转写盘 | 1613 → 1620 |
+| 6 | #29 | `ddbef75` | 关闭 worktree 守卫的缓冲、分支凭据、白名单残留 | 1620 → 1626 |
+| 7 | #30 | `ccef2d1` | `mergeAll` 只检查分支改动路径，根级平铺树不再全量 `skipped` | 1626 → 1633 |
+| 8 | 本轮 PR #（创建后回填） | 未合并（等复审） | `test/browser.test.mjs`：CDP 失败路径与未执行分支 | 1633 → 1667 |
+
+第 8 轮指标：
+
+- 分支 `sprint/round8-browser-failures`，基线 `main` `ccef2d1`；只新增 `test/browser.test.mjs` 与本段记录，未改实现、`index.js`、依赖、版本号与 `package.json` 的 `files`。
+- `node --test test/browser.test.mjs`：34/34 通过，约 1.3s；`npm run check`：1667/1667，`check-pack: ok — 127 file(s)`。
+- 覆盖率（Node 内置 reporter，`browser.test.mjs` + `runtime-control.test.mjs` 同跑）：`lib/browser.js` 行 100%、函数 58/58、分支 92.74%。单独跑 `browser.test.mjs` 时只剩 `classifyHumanGate` 未执行，它由 `runtime-control.test.mjs` 覆盖。
+- 抽验两条：把 `readActivePort` 的 `child.exitCode` 判断改成永假后，exit-code 用例失败；把 `send` 的超时文案改成 `took too long` 后，超时用例失败；两处都已恢复并复跑通过。
+
+### 未做项及原因
+
+1. **PR #25（文档一致性）未合并**：任务基础设施失败，改动没进 `main`；`README` 的安装指向、宿主范围与站点窄屏内容仍待重做。
+2. **发布 dry-run 未验证**：令牌缺 `Actions: write`，只能验证到工作流的版本校验与 `--dry-run` 命令本身，真实发布演练没跑。
+3. **N1 根级平铺只提示未彻底消除**：git 没有把仓库根目录折叠成一条未跟踪条目的开关，彻底解决要改成按 changed 路径分批读取（第 6、7 轮都记录了）。
+4. **`release()` 仍用 `--ignored -uall`**：大 ignored 树会溢出成 `kept-leftovers`，fail-safe 但占磁盘。
+5. **README 其他语言未同步**：第 6、7 轮只改 `README.zh.md`，其余 5 个语言版本仍是旧描述。
+6. **真实宿主 / CLI 端到端未验证**：`npm test` 只有替身与临时仓库，DSH 宿主、claude/codex/opencode 的真实路径靠 `acceptance:*` 手工跑，不在 CI 内。
+
+### 剩余风险
+
+- **Windows 覆盖缺口**：三条真实子进程用例（exit code、启动超时、`openBrowser`）用 POSIX shell 脚本做假浏览器，Windows 上 skip；CI 的 windows job 只覆盖 fake `fetch` / `WebSocket` 路径。exit-code 用例在 Windows 无法断言「code 1」，因为脚本方案依赖 `/bin/sh`。
+- **分支覆盖 92.74%**：stderr 截断、`DevToolsActivePort` 内容格式异常、socket 二次报错等防御分支没有单独用例。
+- **守卫的时窗与历史 diff**：字节比较与 `git merge` 之间没有加锁，只查分支 tip 的 diff，删除保护失败无单测（第 6、7 轮未决）。
+- **浏览器 / 桌面工具只在协议替身上验证**：没有驱动真实 Chromium 做截图与点击冒烟。
+
+### 下一阶段建议
+
+1. **N1 根级缓冲**：`mergeAll` 与 `status()` 改成按 changed 路径分批读取，不再全量 `git status`。
+2. **时间线字段补全**：给 run 与子任务补开始、结束、重试时间，报告与看板直接消费。
+3. **文档 PR 重跑**：把 #25 的内容重做一次，5 个语言版本一起同步。
+4. **dry-run 补验**：补 `Actions: write` 权限后跑一次发布 dry-run，确认 tag 演练链路。
+5. **浏览器 / 桌面工具覆盖**：补真实 Chromium 冒烟（不进 `npm test`），并覆盖 `PageSession` 的失败重试路径。
+
