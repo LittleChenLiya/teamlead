@@ -825,7 +825,7 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 | 5 | #28 | `d4c817a` | phase-admission 补齐未覆盖路径，修 `withState` 空转写盘 | 1613 → 1620 |
 | 6 | #29 | `ddbef75` | 关闭 worktree 守卫的缓冲、分支凭据、白名单残留 | 1620 → 1626 |
 | 7 | #30 | `ccef2d1` | `mergeAll` 只检查分支改动路径，根级平铺树不再全量 `skipped` | 1626 → 1633 |
-| 8 | 本轮 PR #（创建后回填） | 未合并（等复审） | `test/browser.test.mjs`：CDP 失败路径与未执行分支 | 1633 → 1667 |
+| 8 | 本轮 PR #31（未合并，等复审） | 未合并 | `test/browser.test.mjs`：CDP 失败路径与未执行分支 | 1633 → 1667 |
 
 第 8 轮指标：
 
