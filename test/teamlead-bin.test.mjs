@@ -309,7 +309,7 @@ test('an unknown flag stops the MCP entry point with a usage message on stderr',
  * Start a bin the way npm's POSIX .bin entry starts it: `process.argv[1]` is
  * the symlink, while `import.meta.url` is already the real file.
  */
-function startLinkedBin(link, args) {
+function startLinkedBin(link, args, { timeoutMs = 90_000 } = {}) {
   const child = spawn(process.execPath, [link, ...args], {
     cwd: root,
     windowsHide: true,
@@ -319,7 +319,20 @@ function startLinkedBin(link, args) {
   let stderr = ''
   child.stdout.on('data', chunk => { stdout += chunk.toString('utf8') })
   child.stderr.on('data', chunk => { stderr += chunk.toString('utf8') })
-  const done = new Promise(resolve => child.on('close', code => resolve({ code, stdout, stderr })))
+  const done = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      reject(new Error(`${path.basename(link)} did not finish in ${timeoutMs}ms\nstderr: ${stderr}`))
+    }, timeoutMs)
+    child.on('error', error => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on('close', code => {
+      clearTimeout(timer)
+      resolve({ code, stdout, stderr })
+    })
+  })
   return done
 }
 

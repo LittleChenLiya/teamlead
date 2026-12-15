@@ -14,6 +14,7 @@
  * package version; `CHANGELOG.md` and `plugin-index.json` lagging behind only
  * warns, because both are written by hand after the publish.
  */
+import { realpathSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -154,8 +155,23 @@ function report(result) {
   console.error('check-release: bump every file together before tagging')
 }
 
-const invokedDirectly = process.argv[1] !== undefined
-  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+/**
+ * Whether this file is the process entry point.
+ *
+ * Follow the real path: a symlinked copy (an `npx` cache, a `.bin` link) used
+ * to look like an import, so the gate printed nothing and exited 0 — the
+ * worst possible answer from a release check.
+ */
+function isEntryPoint() {
+  if (process.argv[1] === undefined) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+  }
+}
+
+const invokedDirectly = isEntryPoint()
 
 if (invokedDirectly) {
   let result

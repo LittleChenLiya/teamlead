@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -107,6 +107,22 @@ test('a lagging changelog or plugin index only warns', async () => {
   assert.equal(result.warnings.length, 2)
   assert.match(result.warnings[0], /CHANGELOG\.md newest heading is 1\.2\.2/u)
   assert.match(result.warnings[1], /plugin-index\.json newest entry is 1\.0\.0/u)
+})
+
+test('the CLI still runs the gate when reached through a symlink', {
+  // npm uses .cmd shims on Windows, so only the POSIX link can regress.
+  skip: process.platform === 'win32' ? 'no symlinked bins on Windows' : false,
+}, async () => {
+  // A `.bin`-style link made the entry check look like an import, so the gate
+  // printed nothing and exited 0 — a release check that silently passes.
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'teamlead-release-link-'))
+  const link = path.join(dir, 'check-release.mjs')
+  await symlink(path.join(packageRoot, 'scripts', 'check-release.mjs'), link)
+  const { stdout } = await run(process.execPath, [link], {
+    cwd: packageRoot,
+    env: { ...process.env, GITHUB_REF_NAME: '' },
+  })
+  assert.match(stdout, /check-release: package\.json version \d+\.\d+\.\d+/u)
 })
 
 test('the CLI passes on this checkout and exits 1 on a wrong v tag', async () => {
