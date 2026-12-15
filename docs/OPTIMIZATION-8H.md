@@ -825,14 +825,15 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 | 5 | #28 | `d4c817a` | phase-admission 补齐未覆盖路径，修 `withState` 空转写盘 | 1613 → 1620 |
 | 6 | #29 | `ddbef75` | 关闭 worktree 守卫的缓冲、分支凭据、白名单残留 | 1620 → 1626 |
 | 7 | #30 | `ccef2d1` | `mergeAll` 只检查分支改动路径，根级平铺树不再全量 `skipped` | 1626 → 1633 |
-| 8 | 本轮 PR #31（未合并，等复审） | 未合并 | `test/browser.test.mjs`：CDP 失败路径与未执行分支 | 1633 → 1667 |
+| 8 | #31（未合并，等复审） | 未合并 | `test/browser.test.mjs`：CDP 失败路径与未执行分支 | 1633 → 1669 |
 
 第 8 轮指标：
 
 - 分支 `sprint/round8-browser-failures`，基线 `main` `ccef2d1`；只新增 `test/browser.test.mjs` 与本段记录，未改实现、`index.js`、依赖、版本号与 `package.json` 的 `files`。
-- `node --test test/browser.test.mjs`：34/34 通过，约 1.3s；`npm run check`：1667/1667，`check-pack: ok — 127 file(s)`。
+- `node --test test/browser.test.mjs`：36/36 通过，约 1.3s；`npm run check`：1669/1669，`check-pack: ok — 127 file(s)`。
 - 覆盖率（Node 内置 reporter，`browser.test.mjs` + `runtime-control.test.mjs` 同跑）：`lib/browser.js` 行 100%、函数 58/58、分支 92.74%。单独跑 `browser.test.mjs` 时只剩 `classifyHumanGate` 未执行，它由 `runtime-control.test.mjs` 覆盖。
-- 抽验两条：把 `readActivePort` 的 `child.exitCode` 判断改成永假后，exit-code 用例失败；把 `send` 的超时文案改成 `took too long` 后，超时用例失败；两处都已恢复并复跑通过。
+- 抽验两条：把 `readActivePort` 的 `child.exitCode` 判断改成永假后，exit-code 用例失败；把 `send` 的超时文案改成 `took too long` 后，超时用例失败；两处都已恢复并复跑通过。超时类用例另用 `within()` 竞速一个更长的守卫定时器，删掉超时判断时是 1s 内明确失败，而不是把测试挂住。
+- 环境口径：`1669` 全绿依赖临时目录 `rmdir` 不撞 `EAGAIN`。文档里历次出现的 `EAGAIN`（第 5、6 轮）都是临时目录同步抖动导致的环境问题，不是断言失败，重跑即恢复。
 
 ### 未做项及原因
 
@@ -845,7 +846,7 @@ PR CI（`test.yml`，`pull_request` 事件）4 个 job：`test (ubuntu-latest, 2
 
 ### 剩余风险
 
-- **Windows 覆盖缺口**：三条真实子进程用例（exit code、启动超时、`openBrowser`）用 POSIX shell 脚本做假浏览器，Windows 上 skip；CI 的 windows job 只覆盖 fake `fetch` / `WebSocket` 路径。exit-code 用例在 Windows 无法断言「code 1」，因为脚本方案依赖 `/bin/sh`。
+- **Windows 覆盖缺口**：6 条真实子进程用例（exit code、启动超时、`openBrowser`、默认 profile、创建 tab 失败、close 失败）用 POSIX shell 脚本做假浏览器，Windows 上全部 skip；CI 的 windows job 只覆盖 fake `fetch` / `WebSocket` 路径。exit-code 用例在 Windows 无法断言「code 1」，因为脚本方案依赖 `/bin/sh`。
 - **分支覆盖 92.74%**：stderr 截断、`DevToolsActivePort` 内容格式异常、socket 二次报错等防御分支没有单独用例。
 - **守卫的时窗与历史 diff**：字节比较与 `git merge` 之间没有加锁，只查分支 tip 的 diff，删除保护失败无单测（第 6、7 轮未决）。
 - **浏览器 / 桌面工具只在协议替身上验证**：没有驱动真实 Chromium 做截图与点击冒烟。

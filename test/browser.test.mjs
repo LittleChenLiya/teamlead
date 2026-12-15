@@ -20,6 +20,18 @@ const runningOnWindows = process.platform === 'win32'
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
+ * Fail instead of hanging when a timeout branch disappears: the guarded promise
+ * is expected to reject on its own long before the guard fires.
+ */
+function within(promise, timeoutMs, label) {
+  let timer
+  const guard = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} did not settle within ${timeoutMs}ms`)), timeoutMs)
+  })
+  return Promise.race([promise, guard]).finally(() => clearTimeout(timer))
+}
+
+/**
  * These tests never start a browser. A fake `fetch` answers `/json/version`, a
  * fake `WebSocket` speaks just enough CDP to open a connection, and a shell
  * script stands in for the executable when a real child process is needed, so
@@ -197,6 +209,21 @@ test('discoverEndpoint explains an unreachable port and a reply without a websoc
   }
 })
 
+test('discoverEndpoint asks the version endpoint on the given port', async () => {
+  const previousFetch = globalThis.fetch
+  const urls = []
+  globalThis.fetch = async url => {
+    urls.push(url)
+    return { ok: false, status: 503 }
+  }
+  try {
+    await assert.rejects(discoverEndpoint(9222), /no DevTools endpoint on 127\.0\.0\.1:9222 \(HTTP 503\)/)
+    assert.deepEqual(urls, ['http://127.0.0.1:9222/json/version'])
+  } finally {
+    globalThis.fetch = previousFetch
+  }
+})
+
 test('launchBrowser refuses to run without saying where to point it', async () => {
   await assert.rejects(
     launchBrowser({ executablePath: path.join(os.tmpdir(), 'dsh-no-such-browser-9317') }),
@@ -339,7 +366,7 @@ test('waitFor covers sleep, a missing condition, a satisfied condition, and a ti
   assert.deepEqual(await page.waitFor({ sleepMs: 5 }), { waited: 5, condition: 'sleep' })
   await assert.rejects(page.waitFor(), /wait needs text, css, url_contains, or milliseconds/)
   await assert.rejects(
-    page.waitFor({ text: 'never', timeoutMs: 30, intervalMs: 10 }),
+    within(page.waitFor({ text: 'never', timeoutMs: 30, intervalMs: 10 }), 1000, 'the waitFor timeout'),
     /waited 30ms and the condition never became true: Boolean\(/,
   )
 
@@ -358,7 +385,7 @@ test('a call without a reply times out with the method name and the injected bud
     const browser = await attachBrowser({ port: 9222 })
     silent.add('Runtime.evaluate')
     await assert.rejects(
-      browser.page.evaluate('1 + 1', { timeoutMs: 10 }),
+      within(browser.page.evaluate('1 + 1', { timeoutMs: 10 }), 1000, 'the send timeout'),
       error => error.message === 'Runtime.evaluate timed out after 10ms',
     )
     silent.clear()
@@ -458,6 +485,26 @@ test('attachBrowser reuses the page the user already has open and leaves it open
   })
 })
 
+test('attachBrowser prefers the page the user is on over about:blank', async () => {
+  const { responder, overrides } = mutableResponder()
+  await withFakeBrowser({ responder }, async ({ sockets }) => {
+    overrides.set('Target.getTargets', frame => [{
+      id: frame.id,
+      result: {
+        targetInfos: [
+          { targetId: 'target-blank', type: 'page', url: 'about:blank' },
+          { targetId: 'target-https', type: 'page', url: 'https://example.test/' },
+        ],
+      },
+    }])
+    const browser = await attachBrowser({ port: 9222 })
+    assert.equal(browser.createdTarget, false)
+    const attach = sockets[0].sent.find(frame => frame.method === 'Target.attachToTarget')
+    assert.equal(attach.params.targetId, 'target-https')
+    await browser.close()
+  })
+})
+
 test('attachBrowser creates a tab only when the browser has no page, then closes it', async () => {
   const { responder, overrides } = mutableResponder()
   await withFakeBrowser({ responder }, async ({ sockets }) => {
@@ -476,7 +523,7 @@ test('connect times out with the injected budget and the endpoint it tried', asy
   const { responder } = mutableResponder()
   await withFakeBrowser({ responder, autoOpen: false }, async () => {
     await assert.rejects(
-      attachBrowser({ port: 9222, timeoutMs: 10 }),
+      within(attachBrowser({ port: 9222, timeoutMs: 10 }), 1000, 'the connect timeout'),
       /timed out after 10ms connecting to ws:\/\/127\.0\.0\.1:9222\/devtools\/browser\/fake/,
     )
   })
@@ -564,7 +611,11 @@ test('a browser that never writes DevToolsActivePort times out and is killed', a
   try {
     const executable = await writeFakeBrowser(dir, `${readProfileDir}exec sleep 30`)
     await assert.rejects(
-      launchBrowser({ executablePath: executable, userDataDir: profile, timeoutMs: 300 }),
+      within(
+        launchBrowser({ executablePath: executable, userDataDir: profile, timeoutMs: 300 }),
+        3000,
+        'the launch timeout',
+      ),
       /the browser did not open a debugging port within 300ms \(expected .*DevToolsActivePort\)/,
     )
     const pid = Number(await readFile(path.join(profile, 'browser.pid'), 'utf8'))
