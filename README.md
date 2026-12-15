@@ -210,10 +210,14 @@ The plugin carries no second implementation: a few command files and one `.mcp.j
 Installed as a plugin, the sidebar gains a **Superagent** entry: every task line's progress, your mid-run corrections, approval cards and artifacts stay in one conversation, and a host restart resumes the run.
 
 ```bash
-dsh plugin --profile web add @xiangyixie/teamlead
+dsh plugin --profile web add @xiangyixie/teamlead@1.0.0
 ```
 
+Bump that version when you upgrade. Installing without a version lets pnpm's minimum-release-age policy skip a fresh release and report success for an older one.
+
 Restart DSH afterwards. The plugin runs on the session's model route, so no extra API key.
+
+A plain conversation starts with only `superagent_help`. The Superagent panel declares the ten core tools (`superagent_start`, `superagent_status`, `superagent_list`, `superagent_cancel`, `superagent_resume`, `superagent_followup`, `superagent_inject`, `superagent_answer`, `superagent_repo_wiki`, `superagent_help`). Calling `superagent_help` adds `superagent_goal`, `superagent_memory`, `superagent_template`, `superagent_schedule` and `superagent_audit` for the rest of the session, plus `superagent_ontology` when `ontology.enabled` is on. Sixteen in total.
 
 ### Task lines: several jobs at once
 

@@ -101,7 +101,7 @@
   .cap .head h3 { margin: 0; font-size: 18px; }
   .tag {
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: 12.5px;
     color: var(--accent);
     background: var(--accent-soft);
     border-radius: 3px;
@@ -132,8 +132,8 @@
     margin: 14px 0 0;
   }
 
-  figure { margin: 22px 0 0; }
-  figure svg { width: 100%; height: auto; display: block; }
+  figure { margin: 22px 0 0; overflow-x: auto; }
+  figure svg { width: 100%; min-width: 560px; height: auto; display: block; }
   figcaption { font-size: 13px; color: var(--muted); margin-top: 10px; }
 
   table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 15px; }
@@ -146,6 +146,7 @@
 
   .install { background: var(--accent-soft); border: 1px solid #cfded3; border-radius: 6px; padding: 20px 22px; margin-top: 18px; }
   .install pre { background: #fff; margin: 12px 0 10px; }
+  .install pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
   footer {
     margin-top: 72px;
@@ -156,10 +157,18 @@
   }
   footer p { margin: 6px 0; }
 
-  @media (max-width: 640px) {
+  @media (max-width: 760px) {
     .cols { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 640px) {
     header { padding-top: 48px; }
     .wrap { padding: 0 18px 72px; }
+    .facts { flex-direction: column; gap: 4px; }
+    .facts span::before { content: ""; }
+    .dont tr { display: block; padding: 12px 0; }
+    .dont tr + tr { border-top: 1px solid var(--line); }
+    .dont td { display: block; width: auto; padding: 0; border: 0; }
+    .dont td.n { font-weight: 600; color: #33373b; margin-bottom: 2px; }
   }
 </style>
 </head>
@@ -171,7 +180,7 @@
   <h1>一个目标进去，模型拆成并行子任务，一份报告出来。</h1>
   <p class="lede">
     teamlead 给 DeepSeek Harness 补上"长时任务"这一段：一次调用拿到目标，
-    由模型规划成互不依赖的子任务，默认四个子代理同时跑，结果合并成一份报告。
+    由模型规划成可并行的子任务，默认四个子代理同时跑，结果合并成一份报告。
     run 的状态和花销写在磁盘上，宿主进程被杀掉之后还能接着跑。
   </p>
   <div class="facts">
@@ -246,7 +255,7 @@
       </figcaption>
     </figure>
     <ul>
-      <li>没有依赖图：planner 只产出互不依赖的叶子任务。有先后关系的工作要自己串在一个子任务里。</li>
+      <li>子任务可以声明 <code>dependsOn</code>：依赖方等上游完成，并在自己的 prompt 里拿到上游的报告；彼此独立的部分照旧并行。依赖成环会在开工前否掉整个计划。</li>
       <li>规划是一次模型调用；回复解析不出子任务时，整条 run 降级成单个子任务并标记 <code>plan.mode = "degraded"</code>。</li>
       <li>同一个目标在同一个会话里重复发起，返回已有 run id 并标记 <code>deduped: true</code>，不重复付规划费。</li>
     </ul>
@@ -331,7 +340,7 @@ cost: ¥0.1016 (estimate; all models priced)</code></pre>
 <section>
   <h2><span class="num">03</span>安装</h2>
   <div class="install">
-    <pre><code>dsh plugin --profile web add @xiangyixie/teamlead@0.28.9</code></pre>
+    <pre><code>dsh plugin --profile web add @xiangyixie/teamlead@1.0.0</code></pre>
     <p class="note" style="border:0;padding:0">
       行里的版本号只是本页写作时的值，<strong>以 README 的固定安装行为准</strong>。
       必须写版本号：不写时 pnpm 的最小发布年龄策略会跳过刚发布的版本，装到一个旧的却报告成功。

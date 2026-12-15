@@ -38,7 +38,7 @@ Claude Code / Cursor 里想直接派活，就把下面这段加进 MCP 配置（
 
 手上的活一起来的时候，最累的往往不是干活，而是管会话：产品那边要一页发布说明，客服那边要一份反馈归类，数据那边还等着你核对。开三个会话，来回切，每个都得记住跑到哪了、下一步是什么；一个会话卡住，另外两个也跟着分心。
 
-dsh-superagent 把这件事接过去：你说一句目标，它负责拆、负责跑、负责盯，最后把结果收拢到一条对话里。
+teamlead 把这件事接过去：你说一句目标，它负责拆、负责跑、负责盯，最后把结果收拢到一条对话里。
 
 ## 它替你管什么
 
@@ -69,8 +69,10 @@ dsh-superagent 把这件事接过去：你说一句目标，它负责拆、负�
 命令行：
 
 ```bash
-dsh plugin --profile web add @xiangyixie/teamlead
+dsh plugin --profile web add @xiangyixie/teamlead@1.0.0
 ```
+
+升级时把版本号换成新的：不写版本号时，pnpm 的"最小发布年龄"策略可能跳过刚发布的版本，装到一个旧的却报告成功。
 
 装完**重启 DSH**（插件只在宿主启动时加载一次）。也可以从「发现」页添加[插件索引](https://raw.githubusercontent.com/LittleChenLiya/teamlead/main/plugin-index.json)一键安装；升级一律先 `remove` 再 `add`。
 
@@ -558,9 +560,9 @@ cost: ¥0.0952 + $0.0248 (estimate; all models priced)
 
 如果目标有两个及以上可独立交付的产物，或含“先做 A 才能做 B”的前置依赖，就用 `superagent_start`，不要用宿主自带的 `subagent` 自己编排：只有 run 会留下计划、并行时序和一份合并报告。每个会话开始时只会收到一次同样意思的简短提示（不再每个 turn 重复），子会话不会收到。单一动作（一次查询、一次编辑、一条命令、一段短文本）不必起 run，直接做。
 
-默认只声明 8 个常用工具（`superagent_start` / `status` / `list` / `cancel` / `resume` / `followup` / `answer` / `help`），这样每次请求固定带的工具说明很小。长期目标、定时任务、实时插话、跨 run 笔记、仓库 ontology、模板、审计这 7 个工具按需展开；开启 `ontology.enabled` 后再多一个实体关系图工具。先调用一次 `superagent_help`，它们会在下一步自动出现在工具列表里，本会话之后一直可用。
+默认声明 10 个常用工具（`superagent_start` / `status` / `list` / `cancel` / `resume` / `followup` / `inject` / `answer` / `repo_wiki` / `help`），这样每次请求固定带的工具说明很小；普通宿主会话里先只给 `superagent_help`，打开控制台或调用一次 help 之后其余工具才出现。长期目标、跨 run 笔记、模板、定时任务、审计这 5 个工具按需展开；开启 `ontology.enabled` 后再多一个实体关系图工具。先调用一次 `superagent_help`，它们会在下一步自动出现在工具列表里，本会话之后一直可用。
 
-- `superagent_help()` 列出另外 7 个按需工具（开启 `ontology.enabled` 后为 8 个）以及各自适用的场景，并为本会话展开它们。需要定时、长期目标、记忆、仓库知识、实体关系图、模板、审计或实时插话时先调用它。
+- `superagent_help()` 列出另外 5 个按需工具（开启 `ontology.enabled` 后为 6 个）以及各自适用的场景，并为本会话展开它们。需要定时、长期目标、记忆、仓库知识、实体关系图、模板或审计时先调用它。
 - `superagent_start(goal, mode?, queue?, max_subtasks?, max_parallel?, deadline_minutes?, allow_duplicate?, wait_seconds?)`
   启动一次 run 并立刻返回 run id。`mode: "direct"` 让一个 worker 直接跑这个 goal，不要 planner 也不要 aggregator，并把该 worker 的回复原样作为报告返回——适合一次自成一体的查询、修改、检索或短写作，不适合可以并行拆开的目标。默认的 `mode: "planned"` 走完整的 planner → worker → 合并报告流程。计划中的子任务可以声明 `dependsOn` 另一个子任务：依赖方会等它，并在自己的 prompt 里拿到它的报告，而彼此独立的子任务仍然并行。依赖成环会在任何工作开始前否掉整个计划，依赖一个计划从未声明的任务则以原因跳过。两种模式产出相同的 run 记录、配额、deadline、取消和用量记账。`goal_mode: true` 增加一步验收，并在失败的轮次重新规划；见 [Goal 模式](#goal-模式)。
   `queue: true` 让 `maxActiveRuns` 占满时的启动改为等空位而不是失败：它返回 `status: "queued"` 以及
@@ -886,7 +888,7 @@ worker 的重试链和它占 run 墙钟的比例列在结果旁边，所以一�
 [docs/e2e/transcripts/report-cli.log](https://github.com/LittleChenLiya/teamlead/blob/main/docs/e2e/transcripts/report-cli.log)
 记录了命令本身，以及一次零外部引用的审计。
 
-**`doctor`** 在宿主之前回答"装是装上了，为什么什么都不工作？"。它只读：不安装、不挂载、不修改 profile。每项检查一个块——导入的文件对 `files` 白名单、声明的文件对磁盘实况、已安装副本对同版本已发布的 tarball、profile 的 bundle 注册，以及注册的十三个工具——每个失败后面跟着能修好它的命令。
+**`doctor`** 在宿主之前回答"装是装上了，为什么什么都不工作？"。它只读：不安装、不挂载、不修改 profile。每项检查一个块——导入的文件对 `files` 白名单、声明的文件对磁盘实况、已安装副本对同版本已发布的 tarball、profile 的 bundle 注册，以及注册的十六个工具——每个失败后面跟着能修好它的命令。
 
 ```bash
 PKG="${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@xiangyixie/teamlead"
