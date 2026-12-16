@@ -11,6 +11,41 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 第 4 轮
+
+### A. 计划预览对「未声明 token」说实话
+
+- **创意**：子任务只给了 model 和价格、没给 token 估算时，预览把成本算成 0，看板显示「预算内、¥0」，用户会以为这次调用不要钱。改成：没有 token 估算就明确标成未知，而不是假装零成本。
+- **判决**：通过（本轮唯一通过项）。红队限定：只改 `lib/plan-preview.js` 与 `test/plan-preview.test.mjs`，归档另改本文件；不改 `approvePlan` 放行条件、不加 block 级问题、不动 status 三态语义；`estimate.tokens` 保留数值 0（`maxTokens` 比较依赖数值）；warning 只能是 warning 级；不捎带修 `planFromRun`、`candidateSnapshot`、`cost.records[].amountMicros`。
+- **证据**：
+  - `lib/plan-preview.js` 的 `tokenEstimate` 原先只回 `{ input, output, cacheRead, total }`，分不清「没写」和「写了 0」；`estimatePlan` 的 `complete` 只看 `cost.complete` 与「有没有调用缺 model」，与 token 是否估算过无关。
+  - `lib/cost.js` 的 `computeCost` 在价格齐全时给 `complete: true`，token 全 0 也照样算出 `totalMicros: 0`，所以旧实现里「没写 token」等价于「零成本且预算内」。
+  - `lib/client.js` 的 `planFromRun` 对每个子任务写 `inputTokens: ... ?? 0`、`outputTokens: ... ?? 0`，是显式 0，只判断字段是否缺失覆盖不到这条路径。
+  - 覆盖测试：`test/plan-preview.test.mjs` 的「a priced plan without token estimates reports unknown cost instead of zero」「explicitly zero token counts from a run-shaped plan are still unestimated」「a priced candidate plan without token estimates keeps cost unknown and still approvable」；完整估算 fixture 的 `totalMicros === 16_000` 与预算全 true 断言保持不动。
+- **执行**：已执行。分支 `fix/plan-preview-token-honesty`，基线 `origin/main` @ `6b2b968`，提交 `4f8dfe1`。2 个文件、126 行新增、3 行删除：token 是否声明的标记不进 `estimatedTokens` / `byTask[].tokens`；未估算时汇总一条 `tokens_unestimated` warning（带 `tasks: [id...]`）并让 `estimate.complete` 为 false，同时把 `cost.totalMicros/total`、`budget[].actualMicros/withinBudget`、受影响的 `byTask[].cost` 置 null，`cost.complete` 置 false；`status` 仍为 `ready`，`approvePlan` 照常放行。验证：`node --test test/plan-preview.test.mjs` 22 通过，`npm run check` 1688 通过（含 `check-pack`）。
+- **产物**：环境没有 GitHub 写凭证（`gh` 未登录、无 credential helper、无 token 变量），未推送、未开 PR。补丁与 PR 草稿在 `qa/plan-preview-token-honesty.patch` 与 `qa/plan-preview-token-honesty-pr.md`（`qa/` 被忽略，不进仓库）。
+
+### B. 控制台「重新预览」拼接出来的计划
+
+- **创意**：看板的「按当前 run 重新预览」把 run 的子任务拼成一个新 plan，token 一律写 0；用户看到的是对一个已经跑完的 run 重新估算，成本和真实用量对不上。
+- **判决**：推迟，另开。本轮的修复只让这些 0 不再被当成零成本，拼接本身没动；不得把「控制台不再显示 0.00」算进 A 的成果。
+- **证据**：`lib/client.js` 的 `planFromRun`（约 1683 行）逐字段 `?? 0`，不读 `task.usage` 里的真实用量，也不带 `pricing`。
+- **执行**：未执行。
+- **产物**：无。
+
+### C. `candidateSnapshot` 丢掉 `pricing`
+
+- **创意**：候选计划的输入快照只收 goal/project/subtasks/capabilities/budget/model/permissionScope/runtime，`pricing` 不在白名单里；`lib/index.js` 的 candidate 分支仍把 `payload.pricing ?? cfg.pricing` 传进来，于是走这条路的价格当场丢失，模型一律变成无价。
+- **判决**：推迟，另开。修的时候必须按「仅在调用方提供时才收录」写：无条件补一个 `pricing: null` 会让所有已有候选计划的 digest 全变，`approvePlan` 的摘要绑定集体失效。
+- **证据**：`lib/plan-preview.js` 的 `candidateSnapshot` 字段白名单；`lib/index.js` 的 `planPreview('candidate')` 传 `pricing: payload.pricing ?? cfg.pricing`；`test/plan-preview.test.mjs` 的候选路径都用 `model.pricing` 承载价格，现有测试覆盖不到这条。
+- **执行**：未执行。
+- **产物**：无。
+
+### 同批确认的已知残留
+
+- **MCP 侧没有计划预览入口**：`superagent_*` 工具里没有 plan-preview，只有 DSH 宿主、控制台与 router 三处调用，MCP 用户拿不到预览。
+- **`cost.records[].amountMicros` 仍是 0**：A 只把 `cost.totalMicros/total` 置 null，单条记录里的金额没有动，所以会出现「总额是 null、records 里是 0」。
+
 ## 第 3 轮
 
 ### B. CLI 的花费/时长硬闸（`--max-calls` / `--max-tokens` / `--deadline`）
