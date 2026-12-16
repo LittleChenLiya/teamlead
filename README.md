@@ -270,9 +270,9 @@ A plain conversation starts with only `superagent_help`. The Superagent panel de
 
 ## Upgrading from the old name
 
-This project was called `dsh-superagent`, published as `@xiangyixie/dsh-superagent`. It is now teamlead, published as `@xiangyixie/teamlead`. Existing installs keep working; to upgrade, `remove` first and then `add`. The plugin id inside DSH, the tool names (`superagent_*`) and the state directory are unchanged, so old sessions and old state need no migration.
+This project was called `dsh-superagent`, published as `@xiangyixie/dsh-superagent`. It is now teamlead, published as `@xiangyixie/teamlead`. Installs that already exist on DSH 0.2 keep working. On 0.3 you have to switch to `@xiangyixie/teamlead@1.0.0`: the old package's `engines.dsh` range stops below 0.3, so the host rejects it before installing anything. Upgrading is `remove` first and then `add`. The plugin id inside DSH, the tool names (`superagent_*`) and the state directory are unchanged, so old sessions and old state need no migration.
 
-Both names install: `@xiangyixie/teamlead` is live, and the old package is marked deprecated on npm with a pointer to the new one.
+Both names exist on npm: `@xiangyixie/teamlead` is live, and the old package is marked deprecated with a pointer to the new one.
 
 ## Docs
 
