@@ -11,6 +11,40 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 第 5 轮
+
+### A. CLI 单条子任务重跑
+
+- **创意**：一个 run 里只要有一条子任务挂了，现在只能 resume 整个 run；用户想要的是「只重跑这一条」，把已经成功的子任务原样留在结果里。
+- **判决**：推迟。红队纠错：重跑救不了被预算停下的 run —— `resume` 用 `run.overrides` 与当前配置取小值，调用数与 token 上限只能收紧不能放宽，单条重跑若走同一条路径也一样；另外 CLI 里「重跑一条」不是 +1 次调用，规划要重来，实际是「+2 起步」（见 USAGE 里 `--max-calls 2` 那条说明）。要做就得先想清被预算停下的 run 该怎么办，不能顺手加个命令。
+- **证据**：`lib/orchestrator.js` 的 `resume` 取小值逻辑；`test/teamlead-bin.test.mjs` 的「resume cannot widen a call budget the run was stopped under」已锁住收紧语义；`bin/teamlead.js` 的 USAGE「调用次数统计整个 run 的子进程调用，包含规划尝试和修复重试」。
+- **执行**：未执行。
+- **产物**：无。
+
+### B. `status --wait 0` 对终态 run 说真话
+
+- **创意**：`status <id> --wait 0` 在已经结束的失败 run 上打印「还在跑」并 exit 0，同一 run 的 `status <id> --json` 却是 exit 1。用退出码判断成败的脚本被这个分支骗过：失败被当成「还没结束」。
+- **判决**：通过（本轮唯一通过项）。红队限定：只改 `bin/teamlead.js` 的 `printRun` 里「非 0 且 `waitSeconds <= 0`」这一处分支，并在 USAGE 的 `status` 行后补一行退出码说明，合计 ≤10 行；只加测试文件里的用例；不动 `lib/store.js` 的状态集合、不改 `terminalExitCode` 映射、不改 `--json` 与 `wait > 0` 分支、不碰 `lib/report.js`/`lib/standalone.js`/`lib/orchestrator.js`。终态集合用文件里已有的 `TERMINAL_STATUSES`，不需要动 `lib/store.js`。
+- **证据**：
+  - `bin/teamlead.js` 的 `printRun` 原先是 `terminalExitCode(run.status) !== 0 && options.waitSeconds <= 0` 就打印「还在跑」并 `return 0`，不看状态是否终态；`terminalExitCode` 是 completed 0 / cancelled 130 / 其他 1。
+  - 同一文件的 `waitForTerminal`、`waitForTerminalStreaming` 已经在用 `TERMINAL_STATUSES`（`lib/store.js` 里 `completed/partial/failed/cancelled/interrupted`），所以修复不需要新增状态或三分法。
+  - 覆盖测试：`test/teamlead-bin.test.mjs` 的「status --wait 0 reports a terminal run instead of calling it running」，四条断言分别是 `--max-calls 2` 的 partial run（exit 1、含「未交付」、不含「还在跑」）、同一 run 的 `--json`（exit 1）、completed run（exit 0、打印报告正文、不含「还在跑」）、`FAKE_AGENT_HANG_MS` 下仍在跑的 run（exit 0、含「还在跑」）。把这处改动 stash 掉后该用例失败，说明它锁的是新行为。
+- **执行**：已执行。分支 `fix/status-wait0-terminal-exit`，基线 `origin/main` @ `23c7680`，功能与测试提交 `9219b92`（`bin/teamlead.js` +7/−1、`test/teamlead-bin.test.mjs` +40），归档为单独一个提交。验证：`node --test test/teamlead-bin.test.mjs` 19 通过；`npm run check` 1689 通过，`check-pack` 127 个文件、93 个可达；手工复跑 partial run `status <id> --wait 0; echo $?` 得 exit 1、输出含「未交付」。
+- **产物**：环境没有 GitHub 写凭证（`gh` 未登录、无 credential helper、无 token 变量），未推送、未开 PR。补丁与 PR 草稿在 `qa/status-wait0-terminal-exit.patch` 与 `qa/status-wait0-terminal-exit-pr.md`（`qa/` 被忽略，不进仓库）。
+
+### C. 计划预览要算上规划那次调用
+
+- **创意**：预览只统计子任务的调用与 token，规划那次调用不在里面，用户按预览的预算批准，真正跑起来会多花一到两次调用。
+- **判决**：推迟。红队纠错：预览的 `limits` 是给用户看的估算视图，不是运行时上限，别把它接到 `run.limits` 上；因此这条只能做成 warning，不能 block 批准。顺序上得先修 `candidateSnapshot` 丢 `pricing`，否则预览里的成本本身就是错的，再叠一个调用数 warning 只是把不可信的估算说得更细。
+- **证据**：`lib/plan-preview.js` 的 `estimatePlan` 只累加 `plan.subtasks`；`candidateSnapshot` 的白名单里没有 `pricing`；`lib/index.js` 的 candidate 分支仍传 `payload.pricing ?? cfg.pricing`。
+- **执行**：未执行。
+- **产物**：无。
+
+### 下一轮候选
+
+1. 修正后的 CLI 单条子任务重跑（先定被预算停下的 run 怎么算预算）。
+2. 先修 `candidateSnapshot` 丢 `pricing`，再做预览的规划调用 warning。
+
 ## 第 4 轮
 
 ### A. 计划预览对「未声明 token」说实话

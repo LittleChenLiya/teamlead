@@ -373,6 +373,46 @@ test('--max-calls 2 stops a multi-subtask run early instead of finishing it', as
   assert.equal(run.limits.maxModelCalls, 2)
 })
 
+test('status --wait 0 reports a terminal run instead of calling it running', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const shared = ['--agent-command', agentCommand, '--state-dir', stateDir, '--cwd', workspace, '--no-preflight']
+  const status = (id, ...extra) => startBin('teamlead.js', ['status', id, '--state-dir', stateDir, ...extra]).done
+
+  const partial = JSON.parse((await startBin('teamlead.js', [
+    'run', '写一份说明', ...shared, '--wait', '120', '--max-calls', '2', '--json',
+  ], { env: { ...process.env, FAKE_PLAN_MODE: 'multi' } }).done).stdout)
+  assert.equal(partial.status, 'partial', partial.error ?? '')
+  const stopped = await status(partial.id, '--wait', '0')
+  // A finished run has nothing left to wait for: the code and the report are
+  // the same ones `--json` and `report` already give.
+  assert.equal(stopped.code, 1, stopped.stderr)
+  assert.match(stopped.stdout, /未交付/u)
+  assert.doesNotMatch(stopped.stdout, /还在跑/u)
+  assert.equal((await status(partial.id, '--json')).code, 1)
+
+  const finished = JSON.parse((await startBin('teamlead.js', [
+    'run', '写一份说明', ...shared, '--wait', '120', '--json',
+  ]).done).stdout)
+  assert.equal(finished.status, 'completed', finished.error ?? '')
+  const done = await status(finished.id, '--wait', '0')
+  assert.equal(done.code, 0, done.stderr)
+  assert.match(done.stdout, /子任务已经执行/u)
+  assert.doesNotMatch(done.stdout, /还在跑/u)
+
+  // A run that is still alive keeps the old answer: waiting is the next step.
+  const alive = startBin('teamlead.js', [
+    'run', '写一份说明', ...shared, '--wait', '300', '--json',
+  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  const listed = JSON.parse((await startBin('teamlead.js', ['list', '--state-dir', stateDir, '--json']).done).stdout)
+  const running = listed.find(run => run.id !== partial.id && run.id !== finished.id)
+  const waiting = await status(running.id, '--wait', '0')
+  assert.equal(waiting.code, 0, waiting.stderr)
+  assert.match(waiting.stdout, /还在跑/u)
+  alive.child.kill()
+  await alive.done.catch(() => {})
+})
+
 test('high budget flags are wired into the run limits', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const { done } = startBin('teamlead.js', [

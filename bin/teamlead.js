@@ -27,6 +27,7 @@ const USAGE = `用法：teamlead <命令> [参数]
   teamlead run "<目标>"        拆解目标、并行执行，最后打印合并报告
   teamlead demo               跑一个不改文件的只读示例（使用当前 agent 登录）
   teamlead status <runId>      查看一次运行；加 --wait <秒> 等到结束
+                               终态 run 的退出码：completed 0、cancelled 130、其他终态 1
   teamlead list                列出最近的运行
   teamlead report <runId>      只打印合并报告
   teamlead cancel <runId>      取消还在跑的运行
@@ -525,7 +526,11 @@ async function printRun(runtime, run, options) {
   }
   process.stdout.write(`${statusLine(run)}\n`)
   if (run.error) process.stdout.write(`原因：${run.error}\n`)
-  if (terminalExitCode(run.status) !== 0 && options.waitSeconds <= 0) {
+  // A terminal run has nothing left to wait for: --wait 0 must report the same
+  // status code as --json instead of calling a finished failure "还在跑".
+  if (terminalExitCode(run.status) !== 0
+    && !TERMINAL_STATUSES.has(run.status)
+    && options.waitSeconds <= 0) {
     process.stdout.write('还在跑。用 teamlead status <runId> --wait 600 继续等。\n')
     return 0
   }
