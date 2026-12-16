@@ -100,10 +100,12 @@ test('preview builds a stable subtask DAG and exact call, token, and cost estima
   assert.equal(preview.estimate.modelCalls, 4)
   assert.deepEqual(preview.estimate.tokens, { input: 4000, output: 2000, cacheRead: 0, total: 6000 })
   assert.equal(preview.estimate.cost.complete, true)
+  assert.equal(preview.estimate.complete, true)
   assert.equal(preview.estimate.cost.currency, 'CNY')
   assert.equal(preview.estimate.cost.totalMicros, 16_000)
   assert.equal(preview.estimate.cost.total, 0.016)
   assert.equal(preview.estimate.byTask.length, 4)
+  assert.deepEqual(preview.estimate.byTask[0].tokens, { input: 1000, output: 500, cacheRead: 0, total: 1500 })
   assert.ok(preview.estimate.budget.every(check => check.withinBudget))
   assert.equal(preview.runtime.cwd, ROOT)
   assert.equal(preview.runtime.mode, 'preview')
@@ -160,6 +162,87 @@ test('digest is canonical and bound to plan content and approval inputs', () => 
   throwsCode(() => approvePlan(changedDigest, { planDigest: changedDigest.planDigest }), 'PLAN_DIGEST_MISMATCH')
   throwsCode(() => approvePlan(a, { planDigest: 'sha256:' + '0'.repeat(64) }), 'PLAN_DIGEST_MISMATCH')
   throwsCode(() => approvePlan(a, {}), 'PLAN_DIGEST_REQUIRED')
+})
+
+test('a priced plan without token estimates reports unknown cost instead of zero', () => {
+  const input = fixture()
+  for (const task of input.plan.subtasks) {
+    delete task.inputTokens
+    delete task.outputTokens
+  }
+  const preview = createPlanPreview(input)
+  const warning = preview.issues.find(item => item.code === 'tokens_unestimated')
+
+  assert.ok(warning, 'missing token estimates must be reported once, not silently zeroed')
+  assert.equal(warning.severity, 'warning')
+  assert.deepEqual(warning.tasks, ['research', 'draft', 'review'])
+  assert.equal(preview.issues.filter(item => item.code === 'tokens_unestimated').length, 1)
+  assert.equal(preview.estimate.complete, false)
+  assert.equal(preview.estimate.cost.complete, false)
+  assert.equal(preview.estimate.cost.totalMicros, null)
+  assert.equal(preview.estimate.cost.total, null)
+  assert.ok(preview.estimate.budget.every(check => check.withinBudget === null))
+  assert.ok(preview.estimate.budget.every(check => check.actualMicros === null))
+  assert.ok(preview.estimate.byTask.every(task => task.cost.totalMicros === null))
+  assert.deepEqual(preview.estimate.byTask[0].tokens, { input: 0, output: 0, cacheRead: 0, total: 0 },
+    'the declaration marker must not appear in byTask tokens')
+  assert.deepEqual(preview.estimate.tokens, { input: 0, output: 0, cacheRead: 0, total: 0 },
+    'the numeric token total stays a number so maxTokens comparisons keep working')
+  assert.equal(preview.status, 'ready')
+  assert.equal(preview.canApprove, true)
+  assert.equal(hasIssue(preview, 'tokens_unestimated', 'block'), false)
+
+  const spec = approvePlan(preview, preview.planDigest)
+  assert.equal(spec.kind, 'execution-spec')
+  assert.equal(spec.planDigest, preview.planDigest)
+  assert.equal(spec.estimate.complete, false)
+})
+
+test('explicitly zero token counts from a run-shaped plan are still unestimated', () => {
+  const input = fixture()
+  for (const task of input.plan.subtasks) {
+    task.inputTokens = 0
+    task.outputTokens = 0
+    task.cacheReadTokens = 0
+  }
+  const preview = createPlanPreview(input)
+
+  assert.ok(hasIssue(preview, 'tokens_unestimated', 'warning'), 'planFromRun writes explicit zeros, not missing fields')
+  assert.equal(hasIssue(preview, 'invalid_token_estimate'), false)
+  assert.equal(preview.estimate.complete, false)
+  assert.equal(preview.estimate.cost.complete, false)
+  assert.equal(preview.estimate.cost.totalMicros, null)
+  assert.equal(preview.estimate.cost.total, null)
+  assert.ok(preview.estimate.budget.every(check => check.withinBudget === null))
+  assert.ok(preview.estimate.byTask.every(task => task.cost.totalMicros === null))
+  assert.equal(preview.status, 'ready')
+  assert.equal(preview.canApprove, true)
+  assert.equal(approvePlan(preview, preview.planDigest).state, 'approved')
+})
+
+test('a priced candidate plan without token estimates keeps cost unknown and still approvable', () => {
+  const input = candidateFixture()
+  for (const task of input.subtasks) {
+    delete task.inputTokens
+    delete task.outputTokens
+  }
+  // A USD budget against a CNY-priced model would normally block on currency
+  // coverage; an unknown cost cannot be checked, so that check stands down.
+  input.budget = { maxCost: { USD: 1 } }
+  const preview = createCandidatePlanPreview(input)
+
+  assert.ok(hasIssue(preview, 'tokens_unestimated', 'warning'))
+  assert.equal(hasIssue(preview, 'pricing_missing'), false)
+  assert.equal(hasIssue(preview, 'budget_currency_missing'), false)
+  assert.equal(preview.estimate.complete, false)
+  assert.equal(preview.estimate.cost.complete, false)
+  assert.equal(preview.estimate.cost.totalMicros, null)
+  assert.equal(preview.estimate.cost.total, null)
+  assert.ok(preview.estimate.budget.every(check => check.withinBudget === null))
+  assert.ok(preview.estimate.byTask.every(task => task.cost.totalMicros === null))
+  assert.equal(preview.status, 'ready')
+  assert.equal(preview.canApprove, true)
+  assert.equal(approvePlan(preview, { planDigest: preview.planDigest }).kind, 'plan-approval-credential')
 })
 
 test('a missing model price blocks approval instead of becoming a zero-cost plan', () => {
@@ -350,6 +433,7 @@ test('candidate preview exposes a DAG, estimate, explicit permissions, and runti
   assert.deepEqual(preview.estimate.tokens, { input: 2000, output: 1000, cacheRead: 0, total: 3000 })
   assert.equal(preview.estimate.cost.currency, 'CNY')
   assert.equal(preview.estimate.cost.totalMicros, 8000)
+  assert.equal(preview.estimate.complete, true)
   assert.equal(preview.estimate.budgetConfigured, true)
   assert.ok(preview.estimate.budget.every(check => check.withinBudget))
   assert.deepEqual(preview.permissionScope.tools, ['filesystem.read'])
