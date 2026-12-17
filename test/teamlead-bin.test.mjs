@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { parseAgentOutput } from '../lib/agent-cli.js'
+import { killTree } from './helpers/kill-tree.mjs'
+import { removeTree } from './helpers/remove-tree.mjs'
 
 /**
  * The published entry points, driven as a user or an editor would drive them.
@@ -215,6 +217,309 @@ test('a run left behind by a dead process is adopted by resume', async t => {
   assert.equal(resumed.code, 0, resumed.stderr)
   const run = JSON.parse(resumed.stdout)
   assert.equal(run.status, 'completed', run.error ?? '')
+})
+
+/** Wait until the first run state file exists, then return that record. */
+async function waitForRunRecord(stateDir, timeoutMs = 20_000) {
+  const dir = path.join(stateDir, 'runs')
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const names = await readdir(dir).catch(() => [])
+    const file = names.find(name => /^[0-9A-Za-z][0-9A-Za-z-]{3,63}\.json$/u.test(name))
+    if (file) return JSON.parse(await readFile(path.join(dir, file), 'utf8'))
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error(`no run state file appeared under ${dir}`)
+}
+
+test('a bare resume rebuilds the backend the run recorded, without repeating flags', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  // The first process gets a backend that never answers, so it is still
+  // running when the process is killed.
+  const first = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '300',
+    '--json',
+  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
+  const record = await waitForRunRecord(stateDir)
+  first.child.kill()
+  await first.done.catch(() => {})
+
+  // The backend and the workspace are recorded, so the resume does not have to
+  // guess `claude` from PATH.
+  assert.equal(record.worker.agentCommand, agentCommand)
+  assert.equal(record.worker.cwd, workspace)
+
+  const resumed = await startBin('teamlead.js', [
+    'resume', record.id,
+    '--state-dir', stateDir,
+    '--wait', '120',
+    '--json',
+  ]).done
+  assert.equal(resumed.code, 0, resumed.stderr)
+  const run = JSON.parse(resumed.stdout)
+  assert.equal(run.status, 'completed', run.error ?? '')
+
+  // An explicit flag still wins, and says so: a different backend can answer
+  // unlike the one the plan was made for.
+  const overridden = await startBin('teamlead.js', [
+    'resume', record.id,
+    '--agent-command', `${agentCommand} --note overridden`,
+    '--state-dir', stateDir,
+    '--wait', '0',
+    '--json',
+  ]).done
+  assert.equal(overridden.code, 0, overridden.stderr)
+  assert.match(overridden.stderr, /覆盖了运行记录里的自定义命令/u)
+})
+
+test('the backend resolved from TEAMLEAD_AGENT_COMMAND is recorded and reused in a clean shell', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const first = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '300',
+    '--json',
+  ], {
+    env: { ...process.env, TEAMLEAD_AGENT_COMMAND: agentCommand, FAKE_AGENT_HANG_MS: '3000' },
+  })
+  const record = await waitForRunRecord(stateDir)
+  await killTree(first.child)
+  await first.done.catch(() => {})
+
+  // The env var is not a flag, so recording only the flag value would leave
+  // this null — and the resume below would fall back to an uninstalled claude.
+  assert.equal(record.worker.backend, null)
+  assert.equal(record.worker.agentCommand, agentCommand, 'the env-resolved command must be recorded')
+
+  const env = { ...process.env }
+  delete env.TEAMLEAD_AGENT_COMMAND
+  delete env.TEAMLEAD_AGENT
+  const resumed = await startBin('teamlead.js', [
+    'resume', record.id, '--state-dir', stateDir, '--wait', '120', '--json',
+  ], { env }).done
+  assert.equal(resumed.code, 0, resumed.stderr)
+  assert.equal(JSON.parse(resumed.stdout).status, 'completed')
+})
+
+test('an explicit --backend replaces a recorded custom command and says so', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const first = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '300',
+    '--json',
+  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
+  const record = await waitForRunRecord(stateDir)
+  await killTree(first.child)
+  await first.done.catch(() => {})
+
+  // An empty PATH makes `claude` unresolvable on every machine, so this does not
+  // depend on what the test host happens to have installed.
+  const emptyBin = await mkdtemp(path.join(os.tmpdir(), 'teamlead-empty-path-'))
+  t.after(() => rm(emptyBin, { recursive: true, force: true }))
+  const overridden = await startBin('teamlead.js', [
+    'resume', record.id,
+    '--backend', 'claude',
+    '--no-preflight',
+    '--state-dir', stateDir,
+    '--wait', '120',
+    '--json',
+  ], { env: { ...process.env, PATH: emptyBin } }).done
+  assert.equal(overridden.code, 1, overridden.stderr)
+  assert.match(overridden.stderr, /--backend claude 覆盖了运行记录里的自定义 agent 命令/u)
+
+  // The recorded fake command would have completed; a run that does not proves
+  // `--backend` really replaced it instead of being silently ignored.
+  const status = await startBin('teamlead.js', ['status', record.id, '--state-dir', stateDir, '--json']).done
+  assert.notEqual(JSON.parse(status.stdout).status, 'completed')
+})
+
+test('a damaged state file is reported as unreadable, not as a missing run', async t => {
+  const { stateDir } = await tempDirs(t)
+  const runs = path.join(stateDir, 'runs')
+  await mkdir(runs, { recursive: true })
+  const id = '20261217T010101-abcd'
+  await writeFile(path.join(runs, `${id}.json`), '{not json', 'utf8')
+
+  const result = await startBin('teamlead.js', ['resume', id, '--state-dir', stateDir]).done
+  assert.equal(result.code, 1, result.stderr)
+  assert.match(result.stderr, /不是合法 JSON/u)
+  assert.doesNotMatch(result.stderr, /没有找到运行/u)
+  assert.doesNotMatch(result.stderr, /^\s+at /mu)
+  // The original is kept; the message names it so the user can look at it.
+  assert.match(result.stderr, /\.corrupt-/u)
+  const names = await readdir(runs)
+  assert.ok(names.some(name => name.includes('.corrupt-')), names.join(','))
+})
+
+test('a command that looks like it carries a key is not persisted, and resume asks for it again', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  // Built from parts so this file itself holds no credential-shaped literal.
+  const fakeKey = ['sk-', 'test1234567890abcdef'].join('')
+  const secretCommand = `${agentCommand} --api-key ${fakeKey}`
+  const first = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', secretCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '300',
+    '--json',
+  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
+  const record = await waitForRunRecord(stateDir)
+  first.child.kill()
+  await first.done.catch(() => {})
+
+  assert.equal(record.worker.agentCommand, null, 'the command must not be stored')
+  assert.equal(record.worker.agentCommandSecret, true)
+  const raw = await readFile(path.join(stateDir, 'runs', `${record.id}.json`), 'utf8')
+  assert.equal(raw.includes(fakeKey), false)
+
+  const resumed = await startBin('teamlead.js', [
+    'resume', record.id, '--state-dir', stateDir, '--wait', '0',
+  ]).done
+  assert.equal(resumed.code, 1, resumed.stderr)
+  assert.match(resumed.stderr, /看起来含密钥/u)
+  assert.match(resumed.stderr, /--agent-command/u)
+  assert.doesNotMatch(resumed.stderr, /^\s+at /mu)
+})
+
+test('a resume says which --agent-env values it needs, and never stores their values', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const secret = 'teamlead-test-secret-value'
+  const first = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--agent-env', `TEAMLEAD_TEST_TOKEN=${secret}`,
+    '--wait', '300',
+    '--json',
+  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
+  const record = await waitForRunRecord(stateDir)
+  first.child.kill()
+  await first.done.catch(() => {})
+
+  const raw = await readFile(path.join(stateDir, 'runs', `${record.id}.json`), 'utf8')
+  assert.equal(raw.includes(secret), false, 'a credential must not be persisted in the run record')
+  assert.deepEqual(record.worker.envKeys, ['TEAMLEAD_TEST_TOKEN'], 'the names are recorded, not the values')
+
+  // The resume process does not carry the variable, so it has to ask for it.
+  const resumed = await startBin('teamlead.js', [
+    'resume', record.id, '--state-dir', stateDir, '--wait', '120', '--json',
+  ]).done
+  assert.equal(resumed.code, 0, resumed.stderr)
+  assert.match(resumed.stderr, /TEAMLEAD_TEST_TOKEN/u)
+  assert.match(resumed.stderr, /重新提供/u)
+
+  // Once the run is finished there is nothing to start, so the prompt about a
+  // variable it will never use is noise.
+  const again = await startBin('teamlead.js', [
+    'resume', record.id, '--state-dir', stateDir, '--wait', '0', '--json',
+  ]).done
+  assert.equal(again.code, 0, again.stderr)
+  assert.doesNotMatch(again.stderr, /TEAMLEAD_TEST_TOKEN/u)
+})
+
+test('a recorded working directory that vanished is reported before any child starts', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const first = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '300',
+    '--json',
+  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
+  const record = await waitForRunRecord(stateDir)
+  await killTree(first.child)
+  await first.done.catch(() => {})
+  await removeTree(workspace)
+
+  const resumed = await startBin('teamlead.js', [
+    'resume', record.id, '--state-dir', stateDir, '--wait', '0',
+  ]).done
+  assert.equal(resumed.code, 1, resumed.stderr)
+  assert.match(resumed.stderr, /工作目录/u)
+  assert.match(resumed.stderr, /--cwd/u)
+  assert.doesNotMatch(resumed.stderr, /^\s+at /mu)
+})
+
+test('an unknown run id gets one actionable line per command, never a stack', async t => {
+  const { stateDir } = await tempDirs(t)
+  for (const command of ['status', 'cancel', 'resume', 'report']) {
+    const result = await startBin('teamlead.js', [command, 'nope', '--state-dir', stateDir]).done
+    assert.equal(result.code, 1, `${command}: ${result.stderr}`)
+    assert.match(result.stderr, /没有找到运行 nope/u, command)
+    assert.match(result.stderr, /teamlead list/u, command)
+    assert.doesNotMatch(result.stderr, /^\s+at /mu, `${command} must not print a stack`)
+    // The shared error mapping points MCP callers at a tool this binary does
+    // not have; the CLI must not copy that name.
+    assert.doesNotMatch(result.stderr, /superagent_list/u, command)
+    if (command === 'resume') {
+      assert.doesNotMatch(result.stderr, /预检/u, 'the id must be checked before the worker preflight')
+    }
+  }
+})
+
+test('report tells a missing run apart from a run that has no report yet', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const hanging = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '300',
+    '--json',
+  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  const listed = JSON.parse((await startBin('teamlead.js', ['list', '--state-dir', stateDir, '--json']).done).stdout)
+  const id = listed[0]?.id
+  assert.ok(id, 'the hanging run must be listed')
+
+  const pending = await startBin('teamlead.js', ['report', id, '--state-dir', stateDir]).done
+  assert.equal(pending.code, 1, pending.stderr)
+  assert.match(pending.stdout, /还没有报告/u)
+  assert.doesNotMatch(pending.stderr, /没有找到运行/u)
+
+  hanging.child.kill()
+  await hanging.done.catch(() => {})
+})
+
+test('a damaged state file is reported by status and report, not as a missing run', async t => {
+  const { stateDir } = await tempDirs(t)
+  const runs = path.join(stateDir, 'runs')
+  await mkdir(runs, { recursive: true })
+  const id = '20261217T020202-abcd'
+  await writeFile(path.join(runs, `${id}.json`), '{not json', 'utf8')
+
+  for (const command of ['status', 'report']) {
+    // Each read quarantines the file, so put a fresh one back for the next verb.
+    if (command === 'report') await writeFile(path.join(runs, `${id}.json`), '{not json', 'utf8')
+    const result = await startBin('teamlead.js', [command, id, '--state-dir', stateDir]).done
+    assert.equal(result.code, 1, `${command}: ${result.stderr}`)
+    assert.match(result.stderr, /不是合法 JSON/u, command)
+    assert.doesNotMatch(result.stderr, /没有找到运行/u, command)
+    assert.doesNotMatch(result.stderr, /^\s+at /mu, command)
+  }
+  const names = await readdir(runs)
+  assert.ok(names.some(name => name.includes('.corrupt-')), names.join(','))
+})
+
+test('unknown-run detection trusts the code and does not match wider prose', async () => {
+  const { isUnknownRun } = await import('../bin/teamlead.js')
+  assert.equal(isUnknownRun({ code: 'unknown-run' }), true)
+  assert.equal(isUnknownRun({ runId: 'r1' }), true)
+  assert.equal(isUnknownRun(new Error('unknown run r1; call superagent_list')), true)
+  assert.equal(isUnknownRun({ code: 'corrupt-state', runId: 'r1' }), false)
+  assert.equal(isUnknownRun(new Error('unknown runner crashed')), false)
+  assert.equal(isUnknownRun(new Error('spawn claude ENOENT')), false)
 })
 
 test('--agent-env is collected, and a malformed pair stops the CLI with exit 2', async () => {

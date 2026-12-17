@@ -112,7 +112,7 @@ export DEEPSEEK_API_KEY=sk-...      # PowerShell: $env:DEEPSEEK_API_KEY="sk-..."
 
 **需要 API key 吗？只支持 Claude Code 吗？**
 
-都不需要，也不是。teamlead 只调用你本机已经登录的 `claude`、`codex` 或 `opencode`，自己不保存任何凭据；三条后端用 `--backend` 切换，`--agent-command` 还能接任意“读一个 prompt、往工作目录里写文件”的命令。缺哪个命令行，`teamlead doctor` 会直接指出它找的是哪个可执行文件。
+都不需要，也不是。teamlead 只调用你本机已经登录的 `claude`、`codex` 或 `opencode`，自己不保存任何凭据；三条后端用 `--backend` 切换，`--agent-command` 还能接任意“读一个 prompt、往工作目录里写文件”的命令。`--agent-command` 会写进本地运行记录供 `resume` 复用，所以不要把密钥写在命令里：看起来含密钥的命令不会落盘，resume 时会要求重新提供。缺哪个命令行，`teamlead doctor` 会直接指出它找的是哪个可执行文件。
 
 **中途被杀掉、或者我关了终端会怎样？**
 

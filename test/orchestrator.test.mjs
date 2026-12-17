@@ -22,6 +22,7 @@ import {
 import { createMemory } from '../lib/memory.js'
 import { ACTIVE_STATUSES, createStore } from '../lib/store.js'
 import { createWorkspaceManager } from '../lib/workspace.js'
+import { removeTree } from './helpers/remove-tree.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -480,7 +481,7 @@ test('subtasks that declare the same file are never in flight at the same time',
     assert.equal(overlapped, false, 'two workers wrote the same file at once')
     assert.deepEqual(finished.subtasks.map(item => item.status), ['completed', 'completed'])
   } finally {
-    await fsp.rm(root, { recursive: true, force: true })
+    await removeTree(root)
   }
 })
 
@@ -1576,7 +1577,7 @@ test('two orchestrators sharing one state directory cannot resume the same run t
     await a.idle()
     await b.idle()
   } finally {
-    await fsp.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    await removeTree(dir)
   }
 })
 
@@ -2235,7 +2236,7 @@ test('a corrupt run file is reported with the path it was moved to', async () =>
   await assert.rejects(() => orchestrator.status('20260101T000000-bad'), /not valid JSON/)
   const names = await fsp.readdir(store.runsDir)
   assert.ok(names.some(name => name.includes('.corrupt-')), names.join(','))
-  await fsp.rm(dir, { recursive: true, force: true })
+  await removeTree(dir)
 })
 
 const STALE = () => new Date(Date.now() - 5 * 60 * 1000).toISOString()
@@ -2378,7 +2379,7 @@ async function withMemoryRoot(fn) {
   try {
     return await fn(root)
   } finally {
-    await fsp.rm(root, { recursive: true, force: true })
+    await removeTree(root)
   }
 }
 
@@ -2570,7 +2571,7 @@ test('an independent reviewer must pass a planned deliverable before completion'
     assert.equal(finished.usage.modelCalls, 3)
     assert.equal(Object.keys(finished.usageByChild).length, 3)
   } finally {
-    await fsp.rm(root, { recursive: true, force: true })
+    await removeTree(root)
   }
 })
 
@@ -2752,7 +2753,7 @@ test('a declared deliverable must exist before the subtask counts as completed',
     assert.equal(finished.status, 'completed')
     assert.match(finished.report, /wrote out\.txt/)
   } finally {
-    await fsp.rm(root, { recursive: true, force: true })
+    await removeTree(root)
   }
 })
 
@@ -3192,7 +3193,7 @@ test('two orchestrators on one state directory dispatch one goal once', async ()
     await a.idle()
     await b.idle()
   } finally {
-    await fsp.rm(dir, { recursive: true, force: true })
+    await removeTree(dir)
   }
 })
 
@@ -3378,7 +3379,7 @@ test('auto runs disjoint declared outputs directly in the workspace without a wo
       assert.doesNotMatch(call.prompt, /隔离工作目录/)
     }
   } finally {
-    await fsp.rm(root, { recursive: true, force: true })
+    await removeTree(root)
   }
 })
 
@@ -3426,7 +3427,7 @@ test('auto isolates when the main checkout cannot be read instead of sharing it'
     assert.equal(workspace.prepared.length, 2, 'each worker gets its own checkout')
     assert.equal(finished.status, 'completed')
   } finally {
-    await fsp.rm(worktreeRoot, { recursive: true, force: true })
+    await removeTree(worktreeRoot)
   }
 })
 
@@ -3534,8 +3535,8 @@ test('isolation follows the session directory, so the merge lands where the user
     assert.equal(await fsp.readFile(path.join(session, 'a.txt'), 'utf8'), 'delivered\n')
     await assert.rejects(fsp.stat(path.join(stale, 'a.txt')))
   } finally {
-    await fsp.rm(session, { recursive: true, force: true })
-    await fsp.rm(stale, { recursive: true, force: true })
+    await removeTree(session)
+    await removeTree(stale)
   }
 })
 
@@ -3557,8 +3558,8 @@ test("workspaceBase: 'config' still isolates against the configured repository",
     assert.equal(finished.workspace.baseNote, undefined)
     assert.equal(await fsp.readFile(path.join(configured, 'a.txt'), 'utf8'), 'delivered\n')
   } finally {
-    await fsp.rm(session, { recursive: true, force: true })
-    await fsp.rm(configured, { recursive: true, force: true })
+    await removeTree(session)
+    await removeTree(configured)
   }
 })
 
@@ -3589,7 +3590,7 @@ test('a dirty checkout inside the worker output leaves a real run partial and na
     assert.equal(await fsp.readFile(path.join(session, 'a.txt'), 'utf8'), 'local edit\n')
     assert.equal(await fsp.readFile(path.join(finished.workspace.merges[0].dir, 'a.txt'), 'utf8'), 'delivered\n')
   } finally {
-    await fsp.rm(session, { recursive: true, force: true })
+    await removeTree(session)
   }
 })
 
@@ -3621,8 +3622,8 @@ test('an unavailable isolation still checks deliverables in the session director
     assert.equal(finished.status, 'completed')
     assert.equal(finished.subtasks[0].deliverables[0].status, 'verified')
   } finally {
-    await fsp.rm(session, { recursive: true, force: true })
-    await fsp.rm(stale, { recursive: true, force: true })
+    await removeTree(session)
+    await removeTree(stale)
   }
 })
 
@@ -3904,7 +3905,7 @@ test('a worker that commits its own ignored artifact reaches the main checkout',
     assert.equal(await fsp.readFile(path.join(repo, 'dist', 'out.txt'), 'utf8'), 'self committed\n')
     assert.equal((await gitIn(repo, ['worktree', 'list', '--porcelain'])).stdout.includes('.superagent'), false)
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -3956,7 +3957,7 @@ test('build leftovers in a kept worktree do not downgrade a finished run', async
     const text = (finished.workspace.merges ?? []).map(merge => merge.status).join(',')
     assert.equal(text.includes('kept-artifacts'), false)
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -4015,7 +4016,7 @@ test('the aggregator and the acceptance judge run in a run-scoped scratch direct
     const planner = spawner.calls.find(call => call.label === '超级智能体-规划')
     assert.equal(planner.cwd, null)
   } finally {
-    await fsp.rm(stateDir, { recursive: true, force: true })
+    await removeTree(stateDir)
   }
 })
 
@@ -4622,26 +4623,6 @@ test('a plain question gets a runtime key the aggregator can cite, leaving one c
   assert.ok(aggregate?.prompt.includes(`key "${item.key}"`), 'the registered key reached the aggregator prompt')
 })
 
-/**
- * Remove a throwaway repository, retrying a transient unlink error.
- *
- * Windows hands out EAGAIN/EBUSY while a git process (or the OS) still holds a
- * handle, so a single `fsp.rm` is flaky at roughly 1 in 10 runs.
- *
- * @param {string} target - directory to remove.
- */
-async function removeRepo(target) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await fsp.rm(target, { recursive: true, force: true })
-      return
-    } catch (error) {
-      if (attempt >= 5 || !['EAGAIN', 'EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error?.code)) throw error
-      await new Promise(resolve => setTimeout(resolve, 50 * attempt))
-    }
-  }
-}
-
 /** A committed repository whose `.gitignore` hides `dist/`. */
 async function ignoredOutputRepo() {
   const repo = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-ignored-out-'))
@@ -4697,7 +4678,7 @@ test('two workers that declare the same ignored artifact both deliver it to the 
     const listed = await gitIn(repo, ['worktree', 'list', '--porcelain'])
     assert.equal(listed.includes('.superagent'), false, 'both checkouts were released after the merge')
   } finally {
-    await removeRepo(repo)
+    await removeTree(repo)
   }
 })
 
@@ -4734,7 +4715,7 @@ test('a binary artifact under an ignored directory survives the harvest', async 
     const row = (finished.workspace.merges ?? []).find(merge => merge.index === 1)
     assert.equal(row.status, 'merged')
   } finally {
-    await removeRepo(repo)
+    await removeTree(repo)
   }
 })
 
@@ -4764,6 +4745,6 @@ test('two workers that write different bytes to the same ignored artifact keep t
     assert.ok(conflicted.dir && (await fsp.stat(conflicted.dir)).isDirectory(), 'the losing branch stays reachable')
     assert.equal(finished.status, 'partial')
   } finally {
-    await removeRepo(repo)
+    await removeTree(repo)
   }
 })

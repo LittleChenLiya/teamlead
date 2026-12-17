@@ -16,6 +16,7 @@ import {
   parseSkillFrontmatter,
   previewPermissions,
 } from '../lib/skill-import.js'
+import { removeTree } from './helpers/remove-tree.mjs'
 
 const DEFAULT_SKILL = `---
 name: safe-skill
@@ -29,7 +30,7 @@ This is documentation. \`node -e "require('node:fs').writeFileSync('executed', '
 
 async function fixture(t, { markdown = DEFAULT_SKILL, files = {} } = {}) {
   const base = await fsp.mkdtemp(path.join(os.tmpdir(), 'superagent-skill-import-'))
-  t.after(() => fsp.rm(base, { recursive: true, force: true }))
+  t.after(() => removeTree(base))
   const source = path.join(base, 'source')
   const skillsDir = path.join(base, 'skills')
   await fsp.mkdir(source)

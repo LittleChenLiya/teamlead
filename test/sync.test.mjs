@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { createSync, IGNORE_PATTERNS, mergeIgnore } from '../lib/sync.js'
+import { removeTree } from './helpers/remove-tree.mjs'
 
 /**
  * The whole module shells out to git, so the tests use a real bare repository
@@ -37,7 +38,7 @@ async function withTemp(fn) {
   try {
     return await fn(dir)
   } finally {
-    await fsp.rm(dir, { recursive: true, force: true })
+    await removeTree(dir)
   }
 }
 

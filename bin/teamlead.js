@@ -13,12 +13,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { AGENT_PRESETS, parseEnvAssignments, resolveAgentPreset } from '../lib/agent-cli.js'
+import { classifyError, corruptStateError, unknownRunError } from '../lib/errors.js'
 import { resolveConfig } from '../lib/index.js'
-import { TERMINAL_STATUSES } from '../lib/store.js'
+import { createStore, TERMINAL_STATUSES } from '../lib/store.js'
 import { hasCustomAgentCommand, preflightWorker } from '../lib/worker-preflight.js'
 // Kept as bin exports for the existing entry-point tests and scripters.
 export { classifyWorkerFailure, preflightWorker } from '../lib/worker-preflight.js'
-import { createStandaloneRuntime, resolveStandaloneStateDir } from '../lib/standalone.js'
+import { createStandaloneRuntime, resolveStandaloneStateDir, selectWorker } from '../lib/standalone.js'
 import { runSetup, SETUP_USAGE } from '../lib/setup.js'
 import { readVersion, runMcp } from './teamlead-mcp.js'
 
@@ -145,6 +146,49 @@ function valueOf(argv, index, flag) {
 }
 
 class UsageError extends Error {}
+
+/** The id inside an "unknown run" error, when the message carries one. */
+function unknownRunIdOf(error) {
+  if (error?.runId) return String(error.runId)
+  const match = /^unknown run ([^;\s]+)/iu.exec(String(error?.message ?? error ?? ''))
+  return match ? match[1] : ''
+}
+
+/**
+ * Whether an error means "this id has no run".
+ *
+ * The code is authoritative when present, including when it is a *different*
+ * known code (a corrupt record also carries `runId`, and is not a missing run).
+ * The anchored pattern is only a fallback for errors that predate the code, and
+ * `^unknown run\b` deliberately does not match prose such as "unknown runner".
+ */
+export function isUnknownRun(error) {
+  if (error?.code === 'unknown-run') return true
+  if (error?.code) return false
+  if (error?.runId) return true
+  return /^unknown run\b/iu.test(String(error?.message ?? error ?? ''))
+}
+
+/**
+ * One sentence a person can act on. The MCP hint says `superagent_list`, which
+ * is not a command this binary has, so the CLI names its own listing verb.
+ */
+function unknownRunLine(error) {
+  const runId = unknownRunIdOf(error)
+  return `没有找到运行 ${runId}。用 teamlead list 看有哪些运行记录；`
+    + '如果这次 run 是在别的状态目录启动的，用 --state-dir 指过去。'
+}
+
+/**
+/**
+ * A state file that exists but cannot be parsed is not a missing run: the store
+ * already moved it aside, and the user needs the path to look at.
+ */
+function corruptRunLine(error) {
+  const path = error?.quarantinedPath
+  return `运行 ${error?.runId ?? ''} 的状态文件不是合法 JSON，无法读取`
+    + `${path ? `；原文件已保留在 ${path}` : ''}。检查后删除这个文件，其它运行不受影响。`
+}
 
 /** A non-negative whole number, where `0` means "no limit". */
 function wholeNumber(raw, flag) {
@@ -367,6 +411,21 @@ async function waitForTerminalStreaming(runtime, runId, seconds) {
   return run
 }
 
+/**
+ * Read one run without creating state, so a resume can use its recorded backend.
+ * A damaged file is reported by the store as "not valid JSON" and quarantined;
+ * the path comes back with the result so the CLI can say what happened instead
+ * of treating the run as missing.
+ */
+async function readRunRecord(options) {
+  const store = createStore(resolveStandaloneStateDir(options.stateDir), { warn: () => {} })
+  const record = await store.read(options.runId)
+  return {
+    record,
+    quarantined: record ? null : (store.corrupt?.get?.(options.runId) ?? null),
+  }
+}
+
 async function main(argv) {
   // The MCP server owns stdin and has its own flag set, so it never goes
   // through the parser that expects a goal or a run id.
@@ -416,19 +475,48 @@ async function main(argv) {
   }
 
   const env = { ...process.env, ...agentEnv }
+  // A resume has to use the backend the run was started with, and the preflight
+  // below must probe that one instead of the default CLI. Reading the record
+  // here is the same work the runtime does later; it costs one file read.
+  const recordedState = options.command === 'resume' ? await readRunRecord(options) : null
+  // A damaged file is moved aside by the store; saying "no such run" would
+  // hide the one thing the user can act on.
+  if (recordedState?.quarantined) throw corruptStateError(options.runId, recordedState.quarantined)
+  if (options.command === 'resume' && !recordedState.record) throw unknownRunError(options.runId)
+  const recorded = recordedState?.record ?? null
+  // One merge rule for both the preflight and the actual resume, so the probe
+  // can never disagree with which backend runs (including the cross-field rule
+  // that an explicit --backend drops a recorded custom command).
+  const resumeWorker = options.command === 'resume'
+    ? selectWorker({
+      explicit: {
+        backend: options.backend,
+        agentCommand: options.agentCommand,
+        model: options.model,
+        cwd: options.cwd ? path.resolve(options.cwd) : null,
+      },
+      saved: recorded?.worker ?? null,
+      env,
+      runId: options.runId,
+      finished: recorded?.status === 'completed',
+    })
+    : null
+  const backend = resumeWorker?.backend ?? options.backend ?? null
+  const agentCommand = resumeWorker?.agentCommand ?? options.agentCommand ?? null
+  const probeCwd = options.cwd ?? resumeWorker?.cwd ?? null
   // A custom command is written by hand and its failure text is unreadable, so
   // it is probed only by the run itself; a named backend is what has a login to
   // check and a gateway that can be closed.
   if ((options.command === 'run' || options.command === 'demo' || options.command === 'resume')
     && options.preflight && !hasCustomAgentCommand({
-      backend: options.backend,
-      agentCommand: options.agentCommand,
+      backend,
+      agentCommand,
       env,
     })) {
     const verdict = await preflightWorker({
-      backend: options.backend,
+      backend,
       env,
-      cwd: path.resolve(options.cwd ?? process.cwd()),
+      cwd: path.resolve(probeCwd ?? process.cwd()),
       log: message => process.stderr.write(`[teamlead] ${message}\n`),
     })
     if (verdict.ok === false) {
@@ -456,10 +544,13 @@ async function main(argv) {
         : {}),
     }),
     stateDir: options.stateDir ?? undefined,
-    cwd: options.cwd ?? process.cwd(),
+    // Only an explicit --cwd overrides the directory recorded with the run;
+    // passing the process directory would make a resume work in the wrong tree.
+    cwd: options.cwd ?? undefined,
     backend: options.backend ?? undefined,
     commandLine: options.agentCommand ?? undefined,
     model: options.model ?? undefined,
+    agentEnvKeys: Object.keys(agentEnv),
     env,
     log: message => process.stderr.write(`[teamlead] ${message}\n`),
   }).init()
@@ -556,6 +647,8 @@ async function runDoctor(options) {
     ? resolveAgentPreset(options.backend)
     : resolveAgentPreset(null, process.env)
   process.stdout.write(`默认使用：${chosen.name === 'custom' ? '自定义命令' : chosen.name}\n`)
+  process.stdout.write('运行记录会保存后端和 --agent-command，resume 时复用；不要把密钥写进命令，'
+    + '含明显密钥形态（sk-、ghp_、github_pat_、AKIA、私钥头）的命令不会落盘，resume 时会要求重新提供。\n')
   return 0
 }
 
@@ -605,6 +698,26 @@ if (invokedDirectly) {
     if (error instanceof UsageError) {
       process.stderr.write(`${error.message}\n\n${USAGE}\n`)
       process.exitCode = 2
+      return
+    }
+    // A mistyped run id is the most common CLI mistake; a stack trace and the
+    // MCP tool name help nobody. One sentence names the real next step.
+    if (isUnknownRun(error)) {
+      process.stderr.write(`${unknownRunLine(error)}\n`)
+      process.exitCode = 1
+      return
+    }
+    // A damaged file is a different problem with a different next step.
+    if (error?.code === 'corrupt-state' || classifyError(error).id === 'corrupt') {
+      process.stderr.write(`${corruptRunLine(error)}\n`)
+      process.exitCode = 1
+      return
+    }
+    // Messages written for the person at the keyboard: a resume that needs the
+    // command back, or a recorded working directory that no longer exists.
+    if (error?.code === 'agent-command-required' || error?.code === 'run-cwd-missing') {
+      process.stderr.write(`${error.message}\n`)
+      process.exitCode = 1
       return
     }
     process.stderr.write(`${error?.stack ?? error}\n`)

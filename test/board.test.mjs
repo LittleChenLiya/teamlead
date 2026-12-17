@@ -9,6 +9,7 @@ import { createBoard } from '../lib/board.js'
 import { explainFailure } from '../lib/board-messages.js'
 import { createOrchestrator } from '../lib/orchestrator.js'
 import { createStore } from '../lib/store.js'
+import { removeTree } from './helpers/remove-tree.mjs'
 
 const BASE_CONFIG = {
   maxSubtasks: 6,
@@ -558,6 +559,11 @@ test('stopping the board removes its discovery file and closes the socket', asyn
 
 test('cancelling one subtask keeps the run alive, and rerunning it revives only that branch', async t => {
   const base = await fsp.mkdtemp(path.join(os.tmpdir(), 'superagent-board-run-'))
+  // The orchestrator bases isolation on the session cwd. Without one it uses
+  // `process.cwd()` — the checkout this suite runs in — and leaves real
+  // worktrees and `superagent/*` branches behind.
+  const workspace = path.join(base, 'workspace')
+  await fsp.mkdir(workspace)
   const store = createStore(base)
   await store.init()
   let firstAttempt = 0
@@ -600,9 +606,10 @@ test('cancelling one subtask keeps the run alive, and rerunning it revives only 
     config: BASE_CONFIG,
     spawnChild,
     readUsage: async () => ({ inputTokens: 10, outputTokens: 2, totalTokens: 12, modelCalls: 1 }),
+    cwd: workspace,
     log: () => {},
   })
-  t.after(() => fsp.rm(base, { recursive: true, force: true }))
+  t.after(() => removeTree(base))
 
   const parent = { id: 'session-owner' }
   const run = await orchestrator.start({ goal: 'fix it', parentSessionId: parent.id, parent })
@@ -615,6 +622,10 @@ test('cancelling one subtask keeps the run alive, and rerunning it revives only 
     await new Promise(resolve => setTimeout(resolve, 25))
   }
   assert.equal(current.subtasks.length, 2)
+  // The boundary is the temporary directory, not this checkout; that is what
+  // keeps the worktree pool out of the repository under test.
+  assert.equal(path.resolve(current.workspace?.base ?? ''), path.resolve(workspace),
+    'this test must run with the temporary directory as its workspace boundary')
   assert.equal(current.subtasks.find(item => item.key === 'a').status, 'running')
 
   const stopped = await orchestrator.cancelSubtask(run.id, 'a')
