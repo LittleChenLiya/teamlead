@@ -7,6 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { parseAgentOutput } from '../lib/agent-cli.js'
+import { removeTree } from './helpers/remove-tree.mjs'
 
 /**
  * The published entry points, driven as a user or an editor would drive them.
@@ -438,7 +439,7 @@ test('a recorded working directory that vanished is reported before any child st
   const record = await waitForRunRecord(stateDir)
   first.child.kill()
   await first.done.catch(() => {})
-  await rm(workspace, { recursive: true, force: true })
+  await removeTree(workspace)
 
   const resumed = await startBin('teamlead.js', [
     'resume', record.id, '--state-dir', stateDir, '--wait', '0',
