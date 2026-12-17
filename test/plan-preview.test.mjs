@@ -19,7 +19,9 @@ import {
   previewPlan,
 } from '../lib/plan-preview.js'
 
-const ROOT = path.resolve('virtual-workspace').replaceAll('\\', '/')
+// A fixed virtual root keeps digests, which include the workspace path, stable
+// across machines and CI instead of following the test runner's cwd.
+const ROOT = '/virtual/workspace'
 const MODEL = 'test/model'
 const PRICE = { input: 2, output: 4, cacheRead: 1, currency: 'CNY' }
 
@@ -452,6 +454,42 @@ test('candidate preview exposes a DAG, estimate, explicit permissions, and runti
   assert.equal(computePlanDigest(input), preview.planDigest)
   assert.equal(computePlanDigest(preview), preview.planDigest)
   assert.deepEqual(input, before, 'candidate preview must not mutate its inputs')
+})
+
+test('candidate preview prices subtasks from the caller-supplied global table', () => {
+  const input = candidateFixture()
+  input.model = { name: MODEL }
+  input.pricing = { [MODEL]: PRICE }
+  const preview = createCandidatePlanPreview(input)
+
+  assert.equal(preview.status, 'ready')
+  assert.equal(hasIssue(preview, 'pricing_missing'), false)
+  assert.equal(preview.canApprove, true)
+  assert.equal(preview.estimate.complete, true)
+  assert.equal(preview.estimate.cost.totalMicros, 8000)
+})
+
+test('a candidate plan without caller pricing keeps the baseline digest', () => {
+  // Computed from origin/main@7715323 before `pricing` joined the snapshot, with
+  // the fixture's fixed virtual ROOT.
+  const BASELINE_DIGEST = 'sha256:f9840ed35e73440b0fc9e1d1b6c2d8f124084ef626835d4d14e745311e912987'
+  const preview = createCandidatePlanPreview(candidateFixture())
+  assert.equal(Object.hasOwn(preview.inputSnapshot, 'pricing'), false)
+  assert.equal(preview.planDigest, BASELINE_DIGEST)
+
+  const empty = createCandidatePlanPreview({ ...candidateFixture(), pricing: {} })
+  assert.equal(Object.hasOwn(empty.inputSnapshot, 'pricing'), false)
+  assert.equal(empty.planDigest, BASELINE_DIGEST)
+})
+
+test('caller-supplied pricing overrides inline model pricing in the estimate', () => {
+  const globalPrice = { input: 10, output: 20, cacheRead: 5, currency: 'CNY' }
+  const preview = createCandidatePlanPreview({ ...candidateFixture(), pricing: { [MODEL]: globalPrice } })
+
+  assert.deepEqual(preview.estimate.byTask.map(task => task.cost.totalMicros), [20000, 20000])
+  assert.deepEqual(preview.estimate.byTask.map(task => task.cost.records[0].inputPrice), [10, 10])
+  assert.equal(preview.estimate.cost.totalMicros, 40000)
+  assert.equal(preview.estimate.cost.currency, 'CNY')
 })
 
 test('candidate preview fills an empty allow list from normalized tools and preserves deny and approval mode', () => {
