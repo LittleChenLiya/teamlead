@@ -11,6 +11,41 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 第 6 轮
+
+### A. 候选计划预览接入调用方 `pricing`
+
+- **创意**：assistant profile 只给模型名、没给单价时，候选计划预览读不到价格，报 `pricing_missing`（block）或成本未知，用户无法按真实单价批准计划。
+- **判决**：通过（本轮唯一通过项）。红队白名单：只改 `lib/plan-preview.js`（≤ +12/−1）与 `test/plan-preview.test.mjs`（≤ +60）。`candidateSnapshot` 条件收录非空 `pricing`，空表或缺失时不得产生该键——无条件写 `pricing: null` 会让所有候选 digest 变化，已保存审批与路由绑定集体 `PLAN_DIGEST_MISMATCH`；`createCandidatePlanPreview` 用 `{ ...modelSettings.pricing, ...callerPricing }` 合并，调用方全局价优先，内联价只补全局缺的模型。不改 `pricing_missing`/`budget_unverified` 严重级别，不改 `status`、`canApprove`、`blocks`、`approvePlan`、`assertPreviewIntegrity`，不动执行侧文件。
+- **证据**：
+  - 基线 `lib/plan-preview.js` 的 `candidateSnapshot` 白名单只有 goal/project/subtasks/capabilities/budget/model/permissionScope/runtime，`pricing` 只出现在 `sourceSnapshot`；`createCandidatePlanPreview` 只读 `modelSettings.pricing`。
+  - `lib/index.js` 的 auto 与 candidate 分支确实传 `pricing: payload.pricing ?? cfg.pricing`，而执行侧 `computeCost(usage, cfg.pricing)` 只认全局表，所以预览必须与账单同口径。
+  - 成本整数算术在 `lib/cost.js`：`amountMicros` 按每百万 token 的微单位四舍五入一次，`computeCost` 逐模型求和；测试期望值按这套算法实跑核对。
+  - 基线 `candidateFixture`（无调用方 `pricing`，fixture 用固定虚拟根 `/virtual/workspace`）的 `planDigest` 为 `sha256:f9840ed35e73440b0fc9e1d1b6c2d8f124084ef626835d4d14e745311e912987`，已作为字面量写进测试。fixture 的 ROOT 不能跟运行目录走：`runtime.cwd` 进入快照，CI 换目录后字面量必红。
+- **执行**：已执行。分支 `fix/candidate-preview-pricing`，基线 `origin/main` @ `7715323`，功能与测试提交 `826bfe5`（`lib/plan-preview.js` +8/−1，`test/plan-preview.test.mjs` +39/−1）。验证：`node --test test/plan-preview.test.mjs` 25 通过（原 22 + 新 3）；`npm run check` 1692 通过，`check-pack` 127 个文件、93 个可达；把源码改动 stash 掉后新用例 2 个失败，`digest` 用例按设计在基线也通过（它是防回归锁，锁的是「旧 digest 不变」）。
+- **产物**：环境没有 GitHub 写凭证（`gh` 未登录），未推送、未开 PR。补丁与 PR 草稿在 `qa/candidate-preview-pricing.patch` 与 `qa/candidate-preview-pricing-pr.md`（`qa/` 被忽略，不进仓库）。
+
+### B. 计划预览要算上规划与汇总调用
+
+- **创意**：预览只统计子任务的调用与 token，用户按预览的预算批准，真正跑起来会多花调用。
+- **判决**：推迟。红队纠错：漏计不是常数 1，而是「每阶段 1 次规划 + 可能 1 次汇总」，规划本身还有重试；把它写成「+1 次调用」的 warning 是另一个错的估算。本次不实现。
+- **证据**：`lib/plan-preview.js` 的 `estimatePlan` 只累加 `plan.subtasks`；`lib/orchestrator.js` 的 `aggregate` 在子任务跑完后另行调用，规划失败会重试。
+- **执行**：未执行。
+- **产物**：无。
+
+### C. 单条子任务重跑并 revive 下游
+
+- **创意**：一个 run 里只有一条子任务失败时，只重跑这一条，并把因它被跳过的下游一起 revive，而不是 resume 整个 run。
+- **判决**：阻断。红队：改动跨 4 个文件、约 160–230 行；原先「每阶段 +2 次调用」的上界被 revive 下游逻辑推翻——revive 后集合里每条子任务都要重新计预算，不是固定加数。重新立项前必须按 revive 后的集合预算增量，并单独定义被预算停下的 run 怎么处理。
+- **证据**：`lib/orchestrator.js` 的失败分支会把依赖它的下游标记跳过，重跑分支再 revive 下游；`lib/store.js` 的 `resume` 用 `run.overrides` 与当前配置取小值，调用与 token 上限只收紧不放宽；第 5 轮 A 已因同一原因推迟。
+- **执行**：未执行。
+- **产物**：无。
+
+### 下一轮候选
+
+1. 预览的规划/汇总调用 warning，按「每阶段 1 次规划 + 可能 1 次汇总」建模，而不是常数。
+2. 单条子任务重跑，先按 revive 后集合算调用与 token 增量，再定被预算停下的 run 的语义。
+
 ## 第 5 轮
 
 ### A. CLI 单条子任务重跑
@@ -30,7 +65,7 @@
   - 同一文件的 `waitForTerminal`、`waitForTerminalStreaming` 已经在用 `TERMINAL_STATUSES`（`lib/store.js` 里 `completed/partial/failed/cancelled/interrupted`），所以修复不需要新增状态或三分法。
   - 覆盖测试：`test/teamlead-bin.test.mjs` 的「status --wait 0 reports a terminal run instead of calling it running」，四条断言分别是 `--max-calls 2` 的 partial run（exit 1、含「未交付」、不含「还在跑」）、同一 run 的 `--json`（exit 1）、completed run（exit 0、打印报告正文、不含「还在跑」）、`FAKE_AGENT_HANG_MS` 下仍在跑的 run（exit 0、含「还在跑」）。把这处改动 stash 掉后该用例失败，说明它锁的是新行为。
 - **执行**：已执行。分支 `fix/status-wait0-terminal-exit`，基线 `origin/main` @ `23c7680`，功能与测试提交 `9219b92`（`bin/teamlead.js` +7/−1、`test/teamlead-bin.test.mjs` +40），归档为单独一个提交。验证：`node --test test/teamlead-bin.test.mjs` 19 通过；`npm run check` 1689 通过，`check-pack` 127 个文件、93 个可达；手工复跑 partial run `status <id> --wait 0; echo $?` 得 exit 1、输出含「未交付」。
-- **产物**：环境没有 GitHub 写凭证（`gh` 未登录、无 credential helper、无 token 变量），未推送、未开 PR。补丁与 PR 草稿在 `qa/status-wait0-terminal-exit.patch` 与 `qa/status-wait0-terminal-exit-pr.md`（`qa/` 被忽略，不进仓库）。
+- **产物**：PR #40，squash 为 `7715323`（第 6 轮更正：当时的「未推送、未开 PR」已过期）。
 
 ### C. 计划预览要算上规划那次调用
 
