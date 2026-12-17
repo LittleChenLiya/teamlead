@@ -7,6 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { parseAgentOutput } from '../lib/agent-cli.js'
+import { killTree } from './helpers/kill-tree.mjs'
 import { removeTree } from './helpers/remove-tree.mjs'
 
 /**
@@ -287,7 +288,7 @@ test('the backend resolved from TEAMLEAD_AGENT_COMMAND is recorded and reused in
     env: { ...process.env, TEAMLEAD_AGENT_COMMAND: agentCommand, FAKE_AGENT_HANG_MS: '3000' },
   })
   const record = await waitForRunRecord(stateDir)
-  first.child.kill()
+  await killTree(first.child)
   await first.done.catch(() => {})
 
   // The env var is not a flag, so recording only the flag value would leave
@@ -316,7 +317,7 @@ test('an explicit --backend replaces a recorded custom command and says so', asy
     '--json',
   ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
   const record = await waitForRunRecord(stateDir)
-  first.child.kill()
+  await killTree(first.child)
   await first.done.catch(() => {})
 
   // An empty PATH makes `claude` unresolvable on every machine, so this does not
@@ -437,7 +438,7 @@ test('a recorded working directory that vanished is reported before any child st
     '--json',
   ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
   const record = await waitForRunRecord(stateDir)
-  first.child.kill()
+  await killTree(first.child)
   await first.done.catch(() => {})
   await removeTree(workspace)
 
