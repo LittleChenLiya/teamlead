@@ -800,6 +800,81 @@ test('an idle planner is retried with a diagnostic instead of waiting for the fu
   assert.equal(first.diagnostic.stdoutBytes, 251)
 })
 
+// A desktop host can hand back a planner handle whose snapshot is missing
+// entirely. The 30 秒 heartbeat used to read `.stdoutBytes` off it without a
+// guard, so the TypeError escaped a setInterval callback and the host reported
+// it as a fatal uncaught exception (issue #41).
+test('a planner heartbeat survives a snapshot that is missing entirely', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let run = null
+  // The planner never settles on its own, so cleanup stops the run even when
+  // an assertion above fails; otherwise the attempt outlives the test.
+  t.after(async () => { if (run) await orchestrator.cancel(run.id).catch(() => {}) })
+  let spawnPlanner
+  const plannerSpawned = new Promise(resolve => { spawnPlanner = resolve })
+  const { spawnChild } = makeSpawner(async spec => {
+    if (spec.label !== '超级智能体-规划') return completed('done')
+    spawnPlanner()
+    return completed('unused')
+  })
+  const { orchestrator, store } = orchestratorWith({
+    spawner: {
+      spawnChild: async spec => {
+        const handle = await spawnChild(spec)
+        if (spec.label !== '超级智能体-规划') return handle
+        return { ...handle, result: new Promise(() => {}), diagnostic: () => null }
+      },
+    },
+    config: { plannerTimeoutSeconds: 600 },
+  })
+  run = await orchestrator.start({ goal: 'slow plan', parentSessionId: parent.id, parent })
+  await plannerSpawned
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  // The exception this asserts away is the one that reached the host: it came
+  // out of the timer, never out of the awaited planner call.
+  assert.doesNotThrow(() => t.mock.timers.tick(30_000))
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  const saved = await store.read(run.id)
+  const attempt = saved.steps.planner.attempts[0]
+  assert.ok(attempt.lastProgress, '心跳应记录一次进度')
+  assert.match(attempt.lastProgress.message, /still running after \d+s/)
+  assert.match(attempt.lastProgress.message, /尚未收到子 agent 输出/)
+  assert.equal(saved.status, 'planning')
+})
+
+// Byte counters are diagnostics, not a contract: a missing counter must read
+// as 0 rather than turning the reported numbers into NaN.
+test('a planner timeout reads missing snapshot byte counters as zero', async () => {
+  const { spawnChild } = makeSpawner(async spec => {
+    if (spec.label !== '超级智能体-规划') return completed('done')
+    return completed('unused')
+  })
+  const { orchestrator } = orchestratorWith({
+    spawner: {
+      spawnChild: async spec => {
+        const handle = await spawnChild(spec)
+        if (spec.label !== '超级智能体-规划') return handle
+        return {
+          ...handle,
+          result: new Promise(() => {}),
+          diagnostic: () => ({ idleMs: 1200, stdoutTail: '{"type":"step_start"}', stderrTail: '' }),
+        }
+      },
+    },
+    config: { plannerTimeoutSeconds: 0.05 },
+  })
+  const run = await orchestrator.start({ goal: 'slow plan', parentSessionId: parent.id, parent })
+  const finished = await orchestrator.status(run.id, 20)
+
+  const attempt = finished.steps.planner.attempts[0]
+  assert.equal(attempt.outcome, 'planner-timeout')
+  assert.equal(attempt.diagnostic.stdoutBytes, 0)
+  assert.equal(attempt.diagnostic.stderrBytes, 0)
+  assert.match(attempt.error, /no child output was received/)
+})
+
 test('the planner gets the configured preset and model route while workers keep the default', async () => {
   const specs = []
   const { spawnChild } = makeSpawner(async spec => {
