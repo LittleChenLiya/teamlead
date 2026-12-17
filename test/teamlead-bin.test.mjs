@@ -195,7 +195,7 @@ test('a run left behind by a dead process is adopted by resume', async t => {
     '--json',
   ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
   await new Promise(resolve => setTimeout(resolve, 1500))
-  first.child.kill()
+  await killTree(first.child)
   await first.done.catch(() => {})
 
   const listed = await startBin('teamlead.js', ['list', '--state-dir', stateDir, '--json']).done
@@ -245,7 +245,7 @@ test('a bare resume rebuilds the backend the run recorded, without repeating fla
     '--json',
   ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
   const record = await waitForRunRecord(stateDir)
-  first.child.kill()
+  await killTree(first.child)
   await first.done.catch(() => {})
 
   // The backend and the workspace are recorded, so the resume does not have to
@@ -373,7 +373,7 @@ test('a command that looks like it carries a key is not persisted, and resume as
     '--json',
   ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
   const record = await waitForRunRecord(stateDir)
-  first.child.kill()
+  await killTree(first.child)
   await first.done.catch(() => {})
 
   assert.equal(record.worker.agentCommand, null, 'the command must not be stored')
@@ -403,7 +403,7 @@ test('a resume says which --agent-env values it needs, and never stores their va
     '--json',
   ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
   const record = await waitForRunRecord(stateDir)
-  first.child.kill()
+  await killTree(first.child)
   await first.done.catch(() => {})
 
   const raw = await readFile(path.join(stateDir, 'runs', `${record.id}.json`), 'utf8')
@@ -488,7 +488,7 @@ test('report tells a missing run apart from a run that has no report yet', async
   assert.match(pending.stdout, /还没有报告/u)
   assert.doesNotMatch(pending.stderr, /没有找到运行/u)
 
-  hanging.child.kill()
+  await killTree(hanging.child)
   await hanging.done.catch(() => {})
 })
 
@@ -714,7 +714,7 @@ test('status --wait 0 reports a terminal run instead of calling it running', asy
   const waiting = await status(running.id, '--wait', '0')
   assert.equal(waiting.code, 0, waiting.stderr)
   assert.match(waiting.stdout, /还在跑/u)
-  alive.child.kill()
+  await killTree(alive.child)
   await alive.done.catch(() => {})
 })
 
