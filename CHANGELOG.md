@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.1 — 2026-12-17
+
+### 修复
+
+- 规划心跳读到空快照不再打死宿主（#41）：`guardPlannerAttempt` 的 30 秒心跳直接读 `snapshot.stdoutBytes`，快照为 `null` 或缺少字节计数时会在 `setInterval` 回调里抛 `TypeError`，DSH 桌面宿主把它当成未捕获的致命异常并退出；任何规划运行超过 30 秒都可能触发。现在快照统一经 `readSnapshot` 读取——空值、非对象、抛异常一律降级为 `null`，字节计数不是有限数按 0 计，不再产出 `NaN` 诊断；心跳回调整体 `try/catch`，异常只落一条诊断日志，不再逃出定时器；超时与空闲判定共用这条读取路径。
+- `status <id> --wait 0` 对终态 run 给出真实退出码（#40）：completed 为 0、cancelled 为 130、其他为 1，并打印报告正文；仍在跑的 run 保持「还在跑」加 0。
+- 计划预览不再把未声明的 token 报成 0 成本（#38），候选计划预览接入调用方 pricing（#42）：`estimate.complete` 为 false 时总成本与 `withinBudget` 一并置 `null`，不再出现「总额是 null、complete 却是 true」。
+- `resume` 记住生效后端、`model`、`cwd` 与 `--agent-env` 变量名（#44）：命令行覆盖时给出提示，含密钥形态的 `--agent-command` 不落盘、要求重新提供；未知 run id 统一一句中文提示并指向 `teamlead list`。
+
+### 新增
+
+- `run` 增加花费与时长硬闸（#37）：`--max-calls`、`--max-tokens`、`--deadline <分钟>`。调用数与 token 为非负整数（0 表示不限），deadline 只接受 1–720 的整数分钟，非法值退出码 2；resume 只能收紧、不能放宽。
+
+验证：1713 项测试全过，`npm run check`（测试 + 打包白名单检查）通过。
+
 ## 1.0.0 — 2026-12-15
 
 第一个 1.0：入站 IM 通道的默认权限收紧，工作区隔离与合并守卫补齐到能交付的口径。
