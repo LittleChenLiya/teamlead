@@ -136,7 +136,9 @@ export async function runMcp(argv = [], {
           : {}),
       }),
       stateDir: options.stateDir ?? undefined,
-      cwd: options.cwd ?? process.cwd(),
+      // Same rule as the CLI: only an explicit --cwd overrides the directory
+      // recorded with a run, so a resume works in the tree it was started in.
+      cwd: options.cwd ?? undefined,
       backend: options.backend ?? undefined,
       commandLine: options.agentCommand ?? undefined,
       model: options.model ?? undefined,

@@ -14,6 +14,7 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 
 import { createWorkspaceManager, describeWorkspace } from '../lib/workspace.js'
+import { removeTree } from './helpers/remove-tree.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -469,7 +470,7 @@ test('an untracked symlink is never treated as run-owned output', {
     assert.equal((await fsp.lstat(path.join(repo, 'link.txt'))).isSymbolicLink(), true)
     assert.equal(await fsp.readFile(path.join(repo, 'target.txt'), 'utf8'), 'shared bytes\n')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -844,7 +845,7 @@ test('a large ignored tree does not overflow the merge guard', async () => {
     assert.equal(outcomes[0].status, 'merged', outcomes[0].detail)
     assert.equal(await fsp.readFile(path.join(repo, 'dist', 'out.txt'), 'utf8'), 'artifact\n')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -876,7 +877,7 @@ test('a large untracked tree does not overflow the merge guard', async () => {
     assert.equal(outcomes[0].status, 'merged', outcomes[0].detail)
     assert.equal(await fsp.readFile(path.join(repo, 'notes.txt'), 'utf8'), 'worker\n')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -905,7 +906,7 @@ test('a flat root of untracked files does not overflow the merge guard', async (
     assert.equal(outcomes[0].status, 'merged', outcomes[0].detail)
     assert.equal(await fsp.readFile(path.join(repo, 'notes.txt'), 'utf8'), 'worker\n')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -939,7 +940,7 @@ test('a flat untracked root still holds back a branch that overwrites one of its
     assert.deepEqual(outcomes[0].files, [name])
     assert.equal(await fsp.readFile(path.join(repo, name), 'utf8'), 'user bytes\n')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -960,7 +961,7 @@ test('status collapses an untracked directory instead of failing on its size', a
     assert.equal(read.ok, true, read.reason)
     assert.deepEqual(read.entries.map(entry => entry.path), ['node_modules/'])
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -990,7 +991,7 @@ test('an unreadable checkout still says what the output cap means', async () => 
     assert.match(read.reason, /only untracked subdirectories are collapsed/)
     assert.match(read.reason, /\.gitignore rule for node_modules/)
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -1024,7 +1025,7 @@ test('an untracked directory only blocks the paths that really exist', async () 
     assert.equal(outcomes[1].status, 'merged', outcomes[1].detail)
     assert.equal(await fsp.readFile(path.join(repo, 'generated', 'fresh.txt'), 'utf8'), 'branch copy\n')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -1075,7 +1076,7 @@ test('a worker commit holding a credential file is refused instead of merged', a
     assert.ok(worktrees.includes(`branch refs/heads/${work.branch}`), `the kept worktree is still registered: ${worktrees}`)
     assert.equal((await fsp.stat(work.dir)).isDirectory(), true)
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -1112,7 +1113,7 @@ test('credential templates are committed while the real files stay out', async (
     // The narrowed exception did not open the door for the real files.
     assert.equal((await git(work.dir, ['ls-files', '--', '.env.production', 'id_rsa'])).trim(), '')
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 
@@ -1141,7 +1142,7 @@ test('a per-environment env template is allowed while a local override is not', 
     assert.equal((await git(work.dir, ['ls-files', '--', '.env.example.local'])).trim(), '')
     assert.match(harvested.detail, /\.env\.example\.local/)
   } finally {
-    await fsp.rm(repo, { recursive: true, force: true })
+    await removeTree(repo)
   }
 })
 

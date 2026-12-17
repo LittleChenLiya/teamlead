@@ -5,12 +5,13 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { createWorkspaceHostManager } from '../lib/workspace-host.js'
+import { removeTree } from './helpers/remove-tree.mjs'
 
 const BASE_COMMIT = 'a'.repeat(40)
 
 async function fixture(t) {
   const temporary = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-workspace-host-'))
-  t.after(() => fsp.rm(temporary, { recursive: true, force: true }))
+  t.after(() => removeTree(temporary))
   const boundary = path.join(temporary, 'session')
   await fsp.mkdir(boundary)
   const parent = { session: { header: { cwd: boundary } } }
@@ -156,7 +157,7 @@ test('two manager instances persist concurrent creations without losing a record
 test('resume restores a removed registered branch through the host, then restores parent cwd', async t => {
   const f = await fixture(t)
   const created = await f.manager().prepare({ ...spec, parent: f.parent })
-  await fsp.rm(created.dir, { recursive: true })
+  await removeTree(created.dir)
   f.moveCwd(path.join(f.temporary, 'elsewhere'))
   const resumed = await createWorkspaceHostManager(f.options).resume({ ...spec, parent: f.parent })
   assert.equal(resumed.ok, true, resumed.reason)
@@ -199,7 +200,7 @@ test('create and host restore failures return reasons instead of throwing', asyn
 
   const g = await fixture(t)
   const first = await g.manager().prepare({ ...spec, parent: g.parent })
-  await fsp.rm(first.dir, { recursive: true })
+  await removeTree(first.dir)
   g.failRestore(new Error('host restore denied'))
   const resumed = await g.manager().resume({ ...spec, parent: g.parent })
   assert.equal(resumed.ok, false)

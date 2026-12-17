@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import test, { after } from 'node:test'
 
 import { createOrchestrator } from '../lib/orchestrator.js'
 import { createChildSteerer, createChildWatcher, pendingIds } from '../lib/inject.js'
 
-const parent = { id: 'session-parent' }
+// The orchestrator bases worktree isolation on the session cwd. Without one it
+// falls back to `process.cwd()` and leaves `superagent/*` worktrees and branches
+// in the checkout this suite runs in.
+const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), 'superagent-inject-'))
+after(() => rm(workspaceRoot, { recursive: true, force: true }))
+
+const parent = { id: 'session-parent', session: { header: { cwd: workspaceRoot } } }
 
 const CONFIG = {
   maxSubtasks: 4,

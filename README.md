@@ -62,7 +62,7 @@ teamlead list                        # recent runs
 teamlead doctor                      # which command is used, where state lives
 ```
 
-`doctor` lists whether `claude` / `codex` / `opencode` are found, and when it falls back to the copy a desktop app installed. Child agents use those CLIs' own login state; teamlead never stores a key.
+`doctor` lists whether `claude` / `codex` / `opencode` are found, and when it falls back to the copy a desktop app installed. Child agents use those CLIs' own login state; teamlead never stores a key. `--agent-command` is written into the local run record so `resume` can reuse it — do not put keys in the command line; a command that looks like it carries one is not persisted and `resume` asks for it again.
 
 ### OpenCode: the desktop app already brings a CLI
 

@@ -3,10 +3,21 @@ import { createHash } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import test from 'node:test'
+import test, { after } from 'node:test'
 
 import { apply, deterministicSubtasks, inject, name, parseAutomationText } from '../lib/index.js'
 import { acquireFileLock } from '../lib/lock.js'
+
+// The plugin bases worktree isolation on `process.cwd()`. Run from the checkout,
+// an abandoned run leaves real `superagent/*` worktrees behind, so this file
+// gets a throwaway working directory; nothing here reads the repository itself.
+const originalCwd = process.cwd()
+const workingRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'superagent-plugin-cwd-'))
+process.chdir(workingRoot)
+after(async () => {
+  process.chdir(originalCwd)
+  await fsp.rm(workingRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+})
 
 /** A promise that resolves when `open()` is called, with no polling. */
 function gate() {

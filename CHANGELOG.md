@@ -18,6 +18,7 @@
 - `phase-admission` 修掉空转写盘：`withState` 把 `update()` 的返回值当布尔用，快照、无效心跳、重复入队都会重写状态文件并自增 revision。
 - 市场客户端按宿主的 `includePrerelease` 语义判定引擎范围：`0.2.3-alpha.4`、`0.3.0-rc.2`、`24.14.1-rc.1` 这类宿主版本不再被判成不兼容；`^0.M.P` 的上界修正为 `0.M+1.0`。
 - 接受 DSH 0.3.x 宿主：`engines.dsh` 上界从 `<0.3.0-0` 放宽到 `<0.4.0-0`，`0.3.0-rc.2` 不再在安装前就被拒。
+- `resume` 复用 run 启动时解析出的后端（含 `TEAMLEAD_AGENT` / `TEAMLEAD_AGENT_COMMAND` 的生效值）与工作目录；`--agent-command` 会写入本地运行记录，看起来含密钥的命令不落盘、resume 时要求重新提供，`doctor` 与 README 同步说明。
 
 ### 破坏性变更
 
@@ -31,7 +32,7 @@
 - 控制台与看板的绑定表单还没有 `actors` 输入，从 UI 建的绑定允许列表为空，事件会被拒；这种绑定目前只能走 API 创建。
 - GitHub 绑定没有会话类型的概念，只按 `sender.login` 判定；issue 与 `issue_comment` 共用 objectId 的粒度问题本版未改。
 - 隔离范围仍只限 worker：planner 继承会话 cwd，reviewer、aggregator 的只读靠 cwd 与 preset 约束。
-- Windows 上文件锁会让少数时序测试偶发失败，CI 只对失败的 job 重跑一次。
+- 少数时序测试偶发失败来自测试收尾删除临时目录时的文件系统竞态（EAGAIN、EBUSY 等），并不限于 Windows；`sync`、`skill-import`、`workspace`、`workspace-host`、`orchestrator`、`board` 六个测试文件的目录清理改为最多重试 5 次，CI 仍只对失败的 job 重跑一次。
 
 验证：1680 项测试全过（0 失败、0 跳过），`npm run check`（测试 + 打包白名单检查）通过。
 
