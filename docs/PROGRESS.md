@@ -4,6 +4,59 @@ Working notes for the road to a publishable release. The checklist in
 [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md) tracks gates; this file tracks
 what was done, the evidence, and what is deliberately left.
 
+## 2026-12-18 — 1.0.1 defects: status waits, wrong next steps, test leftovers
+
+A red-team pass over `release: 1.0.1` (`ffede92`) found three defects. Landed as
+PR #48, #49 (stacked on #48) and #50 on `main` at `e6c8481` (the `failure_kind`
+change, #47); merge commits `730a2c9`, `92f1259`, `2f82c3d`.
+
+- **`status` waited up to an hour.** `parseArgs` gave every command the same
+  3600-second `--wait` default, although the usage text, the MCP surface and the
+  DSH tool all describe `status` as one read. The default now belongs to the
+  command (`status` 0, `run`/`resume` 3600), and `--wait 0` is unchanged.
+  `printRun` also prints the `describeWorkspace` section DSH already prints
+  (conflict files, both branches, the resolving command), after the failure
+  attribution line, and the error appears once.
+- **Error text named tools the surface does not have.** The CLI printed a stack
+  trace whose cause named `superagent_cancel`; standalone MCP passed through
+  `superagent_list` for unknown runs, corrupt state files, and the run-owned
+  wording — including `still active in this process`, which is reachable when a
+  run is in flight in the same process. Both entry points now rewrite these to
+  their own verbs (`teamlead status/cancel/resume/list`), the run-owned test
+  comes from `classifyError` instead of a second pattern list, and a short run
+  id is no longer replaced by `<runId>`.
+- **Tests left real worktrees and temp fixtures.** `workspace.test.mjs` left
+  `dsh-ws-*` directories; eight unit files built orchestrators without a `cwd`,
+  so isolation wrote real `superagent/*` worktrees into the checkout and left
+  one empty `<runId>` directory per run. Cleanup is now scoped to the run ids
+  each file created, and `repo-side-effects.test.mjs` counts both registered
+  worktrees and the leftover run directories, so the old leak fails the guard.
+  README / DETAIL install commands moved to 1.0.1, the hard-ceiling section is
+  in `README.en.md` too, and the release checklist says to update the files the
+  version guards read before running `npm run check`.
+- **CI recovery.** The nested guard first turned a known Windows file-lock flake
+  (`ENOTEMPTY` on temp cleanup, one slow legacy-goal test) into a red build. The
+  guard now reruns the nested files once, the same policy `npm test` already
+  uses on Windows, and `goal.test.mjs` cleanup goes through
+  `test/helpers/remove-tree.mjs` (retries `ENOTEMPTY`/`EPERM`). Nested runs also
+  use `--test-concurrency=2`, matching the repository script.
+- **Evidence.** `npm run check` per branch: 1721 (PR #48), 1727 (#49), 1723
+  (#50), 0 failures, `check-pack` ok. CI `test` matrix green 4/4
+  (ubuntu/windows × Node 22/24) on each PR. Patches were replayed on
+  `e6c8481` before pushing; `git am` applied 01 → 02 and 03 cleanly and the
+  applied trees matched the branches.
+- **Release state.** `@xiangyixie/teamlead@1.0.1` exists on the registry
+  (published 2026-12-17T13:42:50Z). Its `gitHead`
+  `ffede92878f685668da49ed354b1a16e9fdf2497` matches tag `v1.0.1`, so
+  `plugin-index.json` now lists 1.0.1 with that commit. `package.json` stays at
+  1.0.1 and nothing is published from this branch.
+- **Deliberately left.** `status --json` still exits 1 for a running run while
+  plain `status` exits 0 (script contract, needs its own decision); `run` /
+  `resume` print the English workspace lines before localization; standalone
+  MCP `renderRunText` still has no workspace section; orchestrator-owned next
+  steps still say `superagent_*` in run records; `bin/report.js` still names
+  `superagent_start`; `docs/site/` still pins 1.0.0.
+
 ## 2026-11-25 — 0.25.0 host-integration extensions
 
 **Scoped implementation and verification record.** The uncommitted extension
