@@ -678,6 +678,31 @@ test('--max-calls 2 stops a multi-subtask run early instead of finishing it', as
   assert.equal(run.limits.maxModelCalls, 2)
 })
 
+test('a terminal run prints one failure-attribution line and keeps its exit code', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const shared = ['--agent-command', agentCommand, '--state-dir', stateDir, '--cwd', workspace, '--no-preflight']
+
+  const stopped = await startBin('teamlead.js', [
+    'run', '写一份说明', ...shared, '--wait', '120', '--max-calls', '2',
+  ], { env: { ...process.env, FAKE_PLAN_MODE: 'multi' } }).done
+  assert.equal(stopped.code, 1, stopped.stderr)
+  assert.match(stopped.stdout, /失败归因：budget/u)
+  // The attribution is derived, not stored as prose: the run file keeps the
+  // inputs `classifyRunFailure` reads.
+  const id = /已开始 (\S+)/u.exec(stopped.stderr)?.[1]
+  assert.ok(id, `no run id in:\n${stopped.stderr}`)
+  const listed = JSON.parse((await startBin('teamlead.js', ['status', id, '--json', '--state-dir', stateDir]).done).stdout)
+  assert.equal(listed.settlement.status, 'partial')
+  assert.equal(listed.settlement.abortCause, 'budget')
+  assert.equal(listed.settlement.downgrade, 'budget')
+
+  const finished = await startBin('teamlead.js', [
+    'run', '写一份说明', ...shared, '--wait', '120',
+  ]).done
+  assert.equal(finished.code, 0, finished.stderr)
+  assert.doesNotMatch(finished.stdout, /失败归因/u)
+})
+
 test('status --wait 0 reports a terminal run instead of calling it running', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const shared = ['--agent-command', agentCommand, '--state-dir', stateDir, '--cwd', workspace, '--no-preflight']

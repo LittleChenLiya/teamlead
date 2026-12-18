@@ -11,6 +11,43 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 第 7 轮
+
+### A. 终态 run 的失败归因（failure_kind）
+
+- **创意**：run 结束在 failed/partial 时，用户只看到 `run.error` 一段散文加退出码，分不清是计划没通过、环境没就绪、预算用完、交付没过，还是子任务自己挂了；下游（schedule、看板、人）也没有同一套词判断下一步该换后端、补预算还是重做。
+- **判决**：建议 → 本轮唯一执行项，并按红队收窄。只改 `lib/orchestrator.js`（settle 写一次 `run.settlement`；顶层导出纯函数 `classifyRunFailure` 与一行文本 `failureKindLine`）和 `bin/teamlead.js` 的 `printRun`（原因之后多一行）；不改 `run.error`、不改状态集合、不改 `terminalExitCode`、不改 settle 的判定分支，不动 `lib/errors.js`、`lib/schedule.js`、`lib/index.js`、`lib/store.js` 与 router/client/console，不新增模块与依赖，不碰版本号、`icon.svg`、`locale/`，不发布不推送。分类固定优先级 planning > environment > budget > delivery > tool > unknown；`completed`/`cancelled` 不输出标签；无 `settlement` 的旧 run 标「未分类（旧运行）」且不回填；`failureEvidence` 只放 `{ source, key, field, value }`，同一 run 连算两次字节一致。
+- **证据**：
+  - 基线 `lib/orchestrator.js` 的 `settle` 只把结论写进 `run.status` 与 `run.error`；`terminalStatus` 已区分 cancelled、host-gone（interrupted）、completed、partial、failed，但没有记录「为什么不是 completed」的可复算字段。
+  - `lib/worker-preflight.js` 的 `classifyWorkerFailure` 已把子 agent 失败分为 missing/gateway/auth/quota，归因把该子类作为证据复用，不另造枚举；`lib/errors.js` 的 `classifyError` 22 个 id 走消息匹配，`lib/schedule.js` 的 5 值 outcome 是调度判断，两者本轮都不改，映射关系写在函数注释里。
+  - 覆盖测试：`test/orchestrator.test.mjs` 的表驱动用例覆盖 planning（`plan.mode === 'invalid'`、needsInput 且无 worker）、environment（`blockKind === 'capability'`、worker 子类）、budget（`budgetStop` 与 failed 子任务并存仍出 budget）、delivery（`deliverableCheck.failed`、`unverified`、失败的 goal check、`settlement.downgrade === 'unmerged'`）、tool、unknown（空 run）、completed/cancelled 无标签、interrupted 仅凭 status；另有幂等与旧 run 不回填两条。`test/teamlead-bin.test.mjs` 用 `--max-calls 2` 的 run 断言输出「失败归因：budget」且退出码仍为 1，`status --json` 的 `settlement` 三字段可复算；completed run 不含该行、退出码 0。
+- **执行**：已执行。分支 `fix/terminal-failure-attribution`，基线 `main` @ `ffede92`，功能与测试一个提交（`lib/orchestrator.js` +124、`bin/teamlead.js` +4、`test/orchestrator.test.mjs` +92、`test/teamlead-bin.test.mjs` +25），本文件归档为第二个提交。验证：`node --test test/orchestrator.test.mjs` 173 通过（原 169 + 新 4），`node --test test/teamlead-bin.test.mjs` 31 通过（原 30 + 新 1）；`npm run check` 1718 通过，`check-pack` 127 个文件、93 个可达；把 `lib/` 与 `bin/` 改动 stash 掉后新用例在两个文件里都失败（均为 import 失败），排除空测试。
+- **产物**：环境没有 GitHub 写凭证（`gh` 未登录），未推送、未开 PR。可 apply 的补丁与 PR 草稿在 `qa/failure-attribution.patch` 与 `qa/failure-attribution-pr.md`（`qa/` 被忽略，不进仓库）。
+
+### B. 候选预览复算 requires/deliverables
+
+- **创意**：候选计划预览只按子任务的 model/token 估成本，不核对每个子任务的 `requires` 与 `deliverables`；用户批准的计划要到执行侧才发现能力缺失或产物路径不可写。
+- **判决**：阻断。红队：没有真实调用方——现在只有 DSH 宿主、控制台与 router 三处调预览，没有一处会在批准前使用复算结果；执行侧 router 不拷 `requires`，预览复算用的能力集合与执行时看到的不是同一个；预览的权限口径按会话工具清单，执行侧按 preset，两边不一致。等出现会在批准前核对结果的调用方再做。
+- **证据**：`lib/plan-preview.js` 的 `estimatePlan` 只累加 subtasks 的调用与 token；`lib/orchestrator.js` 的 `capabilityGaps` 到 preflight 才第一次执行；`test/plan-preview.test.mjs` 没有 require/deliverable 维度的用例。
+- **执行**：未执行。
+- **产物**：无。
+
+### C. 终态 run 的交接包
+
+- **创意**：run 结束后，接手的人或下一次会话要自己从 run 文件里拼「现在到哪、卡在哪、下一步跑什么」；把这份信息固化成可复制的交接包（目标、状态、失败归因、阻塞项、下一步命令、产物路径）。
+- **判决**：建议，但推迟到下一轮。红队：`explainStatus` 已经生成 `blockers` 与 `nextSteps`（各截断 12 条），交接包只缺渲染与稳定字段名，不需要新判定；这一轮先把归因做出来，交接包直接读它，不重复造。
+- **证据**：`lib/orchestrator.js` 的 `explainStatus` 返回 `{ blockers, nextSteps }`；`bin/teamlead.js` 的 `statusLine` 只拼 id、状态、完成数与 error；`lib/report.js` 输出合并报告正文，不含阻塞项。
+- **执行**：未执行。
+- **产物**：无。
+
+### 下一轮候选
+
+1. 渲染交接包：复用 `explainStatus` 的 blockers/nextSteps，加上本轮新增的 `classifyRunFailure`，不新写判定。
+2. 候选预览复算 requires/deliverables：等出现会在批准前核对结果的调用方，并先统一预览与执行侧的权限口径。
+3. 被预算停下的 run 的单条子任务重跑（rerun）：仍不做，先定义被预算停下的 run 怎么算增量。
+
+另：2026-12-17 20:00 那次定时 run 没有任何产出（没有 run 目录、没有报告、没有通知记录）。本轮只记录这个事实，不据此推断原因。
+
 ## 第 6 轮
 
 ### A. 候选计划预览接入调用方 `pricing`

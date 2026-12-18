@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import {
   capabilityGaps,
   capText,
+  classifyRunFailure,
   computeCost,
   closeTerminalAttention,
   createOrchestrator,
@@ -16,6 +17,7 @@ import {
   extractAttentionBlock,
   extractPlan,
   explainStatus,
+  failureKindLine,
   linkSubtasks,
   normalizeGoal,
 } from '../lib/orchestrator.js'
@@ -4747,4 +4749,94 @@ test('two workers that write different bytes to the same ignored artifact keep t
   } finally {
     await removeTree(repo)
   }
+})
+
+// Failure attribution reads persisted fields only, so every row is a run record
+// a caller could read back from disk. `settled` is what `settle` now writes.
+const settled = (status, extra = {}) => ({ status, abortCause: null, downgrade: null, ...extra })
+
+test('classifyRunFailure attributes terminal runs from stored fields', () => {
+  const rows = [
+    ['planning: invalid plan', {
+      status: 'failed', plan: { mode: 'invalid' }, settlement: settled('failed'),
+    }, 'planning'],
+    ['planning: questions, no worker started', {
+      status: 'failed', plan: { mode: 'needs-input', needsInput: [{ question: '用哪个仓库？' }] },
+      settlement: settled('failed'),
+    }, 'planning'],
+    ['environment: capability block', {
+      status: 'failed', subtasks: [{ key: 'w1', status: 'blocked', blockKind: 'capability' }],
+      settlement: settled('failed'),
+    }, 'environment'],
+    ['environment: worker sub-kind', {
+      status: 'failed', subtasks: [{ key: 'w1', status: 'failed', error: 'spawn claude ENOENT: command not found' }],
+      settlement: settled('failed'),
+    }, 'environment'],
+    ['delivery: declared deliverable failed', {
+      status: 'partial', subtasks: [{ key: 'w1', status: 'failed', deliverableCheck: { checked: 1, failed: 2 } }],
+      settlement: settled('partial'),
+    }, 'delivery'],
+    ['delivery: unverified subtask', {
+      status: 'partial', subtasks: [{ key: 'w1', status: 'unverified' }], settlement: settled('partial'),
+    }, 'delivery'],
+    ['delivery: unmerged branch', {
+      status: 'partial', settlement: settled('partial', { downgrade: 'unmerged' }),
+    }, 'delivery'],
+    ['delivery: failed goal check', {
+      status: 'partial', goalMode: { achieved: false, rounds: [{ checks: [{ id: 'tests', ok: false }] }] },
+      settlement: settled('partial'),
+    }, 'delivery'],
+    ['tool: worker stopped on its own', {
+      status: 'failed', subtasks: [{ key: 'w1', status: 'failed', stopReason: 'error' }],
+      settlement: settled('failed'),
+    }, 'tool'],
+    ['unknown: nothing structured left', { status: 'failed', settlement: settled('failed') }, 'unknown'],
+    ['interrupted: decided by status alone', {
+      status: 'interrupted', error: 'the host shut down while this run was active',
+      subtasks: [{ key: 'w1', status: 'failed', stopReason: 'error' }],
+    }, 'tool'],
+    ['completed is not a failure', { status: 'completed', settlement: settled('completed') }, null],
+    ['cancelled is not a failure', {
+      status: 'cancelled', subtasks: [{ key: 'w1', status: 'cancelled', stopReason: 'cancelled' }],
+      settlement: settled('cancelled', { abortCause: 'cancelled' }),
+    }, null],
+  ]
+  for (const [name, run, kind] of rows) {
+    assert.equal(classifyRunFailure(run).kind, kind, name)
+    if (kind === null) assert.equal(failureKindLine(run), '', name)
+    else assert.match(failureKindLine(run), new RegExp(`^失败归因：${kind}（`, 'u'), name)
+  }
+})
+
+test('a budget stop outranks a failed subtask in the attribution', () => {
+  const run = {
+    status: 'partial',
+    budgetStop: { detail: 'token budget reached (10/10 tokens)' },
+    subtasks: [{ key: 'w1', status: 'failed', error: 'worker exited 1' }],
+    settlement: settled('partial', { abortCause: 'budget', downgrade: 'budget' }),
+  }
+  assert.equal(classifyRunFailure(run).kind, 'budget')
+  assert.deepEqual(classifyRunFailure(run).failureEvidence, [{ source: 'run', key: 'budgetStop', field: 'present', value: true }])
+})
+
+test('failure attribution is byte-identical when computed twice', () => {
+  const run = {
+    status: 'failed',
+    subtasks: [{ key: 'w1', status: 'failed', error: 'upstream 502 bad gateway' }],
+    settlement: settled('failed'),
+  }
+  assert.deepEqual(classifyRunFailure(run), classifyRunFailure(structuredClone(run)))
+  assert.equal(failureKindLine(run), failureKindLine(structuredClone(run)))
+})
+
+test('a run written before settlement is marked 旧运行 and never backfilled', () => {
+  const run = { status: 'failed', subtasks: [] }
+  const before = structuredClone(run)
+  const verdict = classifyRunFailure(run)
+  assert.equal(verdict.kind, 'unknown')
+  assert.equal(verdict.legacy, true)
+  assert.deepEqual(verdict.failureEvidence, [])
+  assert.match(failureKindLine(run), /未分类/u)
+  assert.match(failureKindLine(run), /旧运行/u)
+  assert.deepEqual(run, before)
 })

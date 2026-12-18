@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { AGENT_PRESETS, parseEnvAssignments, resolveAgentPreset } from '../lib/agent-cli.js'
 import { classifyError, corruptStateError, unknownRunError } from '../lib/errors.js'
 import { resolveConfig } from '../lib/index.js'
+import { failureKindLine } from '../lib/orchestrator.js'
 import { createStore, TERMINAL_STATUSES } from '../lib/store.js'
 import { hasCustomAgentCommand, preflightWorker } from '../lib/worker-preflight.js'
 // Kept as bin exports for the existing entry-point tests and scripters.
@@ -617,6 +618,9 @@ async function printRun(runtime, run, options) {
   }
   process.stdout.write(`${statusLine(run)}\n`)
   if (run.error) process.stdout.write(`原因：${run.error}\n`)
+  // 失败归因只由已存字段算出，没有新参数，也不改变退出码与 --json 结构。
+  const attribution = failureKindLine(run)
+  if (attribution) process.stdout.write(`${attribution}\n`)
   // A terminal run has nothing left to wait for: --wait 0 must report the same
   // status code as --json instead of calling a finished failure "还在跑".
   if (terminalExitCode(run.status) !== 0
