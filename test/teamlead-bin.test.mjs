@@ -468,6 +468,70 @@ test('an unknown run id gets one actionable line per command, never a stack', as
   }
 })
 
+test('resuming a run another process still owns names CLI verbs, never a stack', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const alive = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--wait', '300',
+    '--json',
+  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
+  const record = await waitForRunRecord(stateDir)
+
+  const result = await startBin('teamlead.js', [
+    'resume', record.id, '--state-dir', stateDir, '--wait', '0',
+  ]).done
+  assert.equal(result.code, 1, result.stderr)
+  // One sentence with the three CLI verbs that exist here, not the orchestrator
+  // message (which names `superagent_cancel`) and not a 7-line stack.
+  assert.match(result.stderr, /还在别的进程里跑/u)
+  assert.match(result.stderr, new RegExp(`teamlead status ${record.id}`, 'u'))
+  assert.match(result.stderr, new RegExp(`teamlead cancel ${record.id}`, 'u'))
+  assert.doesNotMatch(result.stderr, /superagent_/u)
+  assert.doesNotMatch(result.stderr, /^\s+at /mu)
+  await alive.done.catch(() => {})
+})
+
+test('standalone MCP talks about its own tools when a run id is unknown', async t => {
+  const { stateDir } = await tempDirs(t)
+  const call = (id, name, args) => JSON.stringify({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name, arguments: args },
+  })
+  const input = [
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } },
+    }),
+    JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    call(2, 'teamlead_status', { runId: 'nope' }),
+    call(3, 'teamlead_resume', { runId: 'nope', preflight: false }),
+  ].join('\n') + '\n'
+
+  const { done } = startBin('teamlead-mcp.js', ['--state-dir', stateDir], { input })
+  const { code, stdout, stderr } = await done
+  assert.equal(code, 0, stderr)
+  const messages = stdout.split('\n').filter(Boolean).map(line => JSON.parse(line))
+
+  for (const id of [2, 3]) {
+    const message = messages.find(item => item.id === id)
+    assert.ok(message?.result, `no answer for ${id}: ${stdout}\nstderr: ${stderr}`)
+    assert.equal(message.result.isError, true)
+    const text = message.result.content[0].text
+    assert.match(text, /没有找到运行 nope/u)
+    assert.match(text, /teamlead_list/u)
+    // `superagent_list` exists only in the DSH plugin; an editor model that
+    // follows this hint would call a tool this server never exposes.
+    assert.doesNotMatch(text, /superagent_/u)
+  }
+})
+
 test('report tells a missing run apart from a run that has no report yet', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const hanging = startBin('teamlead.js', [
