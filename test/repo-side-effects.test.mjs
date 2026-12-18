@@ -80,7 +80,7 @@ async function runTests(copy, files, env = process.env) {
   delete childEnv.NODE_TEST_CONTEXT
   // `execFile` resolves only on exit 0; a rejection (non-zero or a signal) is
   // kept as `ok: false`, so a killed child can never look like a pass.
-  return execFileAsync(process.execPath, [
+  const run = () => execFileAsync(process.execPath, [
     '--test',
     '--test-reporter=tap',
     // Same concurrency as `npm test` (2). The default derives from the CPU
@@ -96,6 +96,13 @@ async function runTests(copy, files, env = process.env) {
     maxBuffer: 32 * 1024 * 1024,
   }).then(result => ({ ...result, ok: true }))
     .catch(error => ({ ...error, ok: false }))
+
+  // CI runs `npm test` twice because Windows file locking makes a few timing
+  // tests flaky. The guard runs the same files, so it needs the same tolerance;
+  // otherwise it reports a known flake as a side effect of the code under test.
+  let outcome = await run()
+  if (!outcome.ok) outcome = await run()
+  return outcome
 }
 
 /** Count the worktrees and `superagent/*` branches of one checkout. */

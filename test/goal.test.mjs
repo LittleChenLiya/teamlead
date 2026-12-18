@@ -10,6 +10,7 @@ import { hasMatchingCheckReceipt, normalizeGoalSpec, parseVerdict, runChecks } f
 import { apply } from '../lib/index.js'
 import { createOrchestrator } from '../lib/orchestrator.js'
 import { cleanRunWorkspaces, trackRunWorkspaces } from './helpers/worktree-runs.mjs'
+import { removeTree } from './helpers/remove-tree.mjs'
 
 // Workspace isolation writes real worktrees into this checkout; remove the run
 // directories this file created once it finishes.
@@ -518,8 +519,8 @@ test('the tool refuses acceptance without goal_mode and maps the goal flags thro
   } finally {
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
-    await fsp.rm(stateDir, { recursive: true, force: true })
-    await fsp.rm(home, { recursive: true, force: true })
+    await removeTree(stateDir)
+    await removeTree(home)
   }
 })
 
