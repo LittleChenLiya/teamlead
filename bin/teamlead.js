@@ -21,6 +21,7 @@ import { hasCustomAgentCommand, preflightWorker } from '../lib/worker-preflight.
 // Kept as bin exports for the existing entry-point tests and scripters.
 export { classifyWorkerFailure, preflightWorker } from '../lib/worker-preflight.js'
 import { createStandaloneRuntime, resolveStandaloneStateDir, selectWorker } from '../lib/standalone.js'
+import { describeWorkspace } from '../lib/workspace.js'
 import { runSetup, SETUP_USAGE } from '../lib/setup.js'
 import { readVersion, runMcp } from './teamlead-mcp.js'
 
@@ -53,7 +54,7 @@ run 的选项：
   --deadline <分钟>   单次执行窗口，1 到 720 之间的整数分钟（默认 120）
   --planner-timeout <秒> 单次规划总上限（默认 180，0 表示不限）
   --planner-idle-timeout <秒> 规划无输出多久后重试（默认 90，0 表示关闭）
-  --wait <秒>         等待上限（默认 3600）
+  --wait <秒>         等待上限（run / resume 默认 3600；status 默认 0，只看一次）
   --no-preflight      跳过启动前的子 agent 连通性检查
   --json              输出运行记录本身，方便脚本处理
 
@@ -72,6 +73,12 @@ run 的选项：
 ${SETUP_USAGE}`
 
 const DEFAULT_WAIT_SECONDS = 3600
+/**
+ * `status` reads one snapshot unless `--wait` asks for more, which is what the
+ * usage text and the MCP surface already promise. Waiting by default made a
+ * plain `status <id>` block for up to an hour.
+ */
+const DEFAULT_STATUS_WAIT_SECONDS = 0
 /** Read-only first-run goals; keep the Chinese one aligned with the console example. */
 const DEMO_GOALS = Object.freeze({
   zh: [
@@ -215,7 +222,7 @@ export function parseArgs(argv) {
     deadlineMinutes: null,
     plannerTimeoutSeconds: null,
     plannerIdleTimeoutSeconds: null,
-    waitSeconds: DEFAULT_WAIT_SECONDS,
+    waitSeconds: null,
     preflight: true,
     json: false,
     help: false,
@@ -350,17 +357,23 @@ export function parseArgs(argv) {
     throw new UsageError(`多出来的参数：${arg}`)
   }
   if (options.command === 'demo') options.goal = DEMO_GOALS[demoLanguage(process.env)]
+  // The default belongs to the command, not the flag: `run` and `resume` wait
+  // for the merged report, while `status` is a one-shot read unless `--wait`
+  // asks otherwise. `--wait 0` still means "do not wait" for every command.
+  if (options.waitSeconds === null) {
+    options.waitSeconds = options.command === 'status' ? DEFAULT_STATUS_WAIT_SECONDS : DEFAULT_WAIT_SECONDS
+  }
   return options
 }
 
-function statusLine(run) {
+function statusLine(run, { includeError = true } = {}) {
   const parts = [run.id, run.status]
   const subtasks = Array.isArray(run.subtasks) ? run.subtasks : []
   if (subtasks.length > 0) {
     const done = subtasks.filter(item => item.status === 'completed' || item.status === 'verified').length
     parts.push(`${done}/${subtasks.length} 子任务完成`)
   }
-  if (run.error) parts.push(run.error)
+  if (includeError && run.error) parts.push(run.error)
   return parts.join('  ')
 }
 
@@ -616,11 +629,17 @@ async function printRun(runtime, run, options) {
     process.stdout.write(`${JSON.stringify(run, null, 2)}\n`)
     return terminalExitCode(run.status)
   }
-  process.stdout.write(`${statusLine(run)}\n`)
+  // The error is printed once, as its own line: the summary line keeps to the
+  // id, status and progress so a long failure reason does not repeat.
+  process.stdout.write(`${statusLine(run, { includeError: false })}\n`)
   if (run.error) process.stdout.write(`原因：${run.error}\n`)
   // 失败归因只由已存字段算出，没有新参数，也不改变退出码与 --json 结构。
   const attribution = failureKindLine(run)
   if (attribution) process.stdout.write(`${attribution}\n`)
+  // Same section `superagent_status` prints, from the same function, so the
+  // conflict files, both branches and the command that resolves them survive in
+  // the CLI instead of collapsing into "check the workspace".
+  for (const line of describeWorkspace(run.workspace)) process.stdout.write(`${line}\n`)
   // A terminal run has nothing left to wait for: --wait 0 must report the same
   // status code as --json instead of calling a finished failure "还在跑".
   if (terminalExitCode(run.status) !== 0
