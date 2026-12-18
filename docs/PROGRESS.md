@@ -36,15 +36,15 @@ change, #47); merge commits `730a2c9`, `92f1259`, `2f82c3d`.
   version guards read before running `npm run check`.
 - **CI recovery.** The nested guard first turned a known Windows file-lock flake
   (`ENOTEMPTY` on temp cleanup, one slow legacy-goal test) into a red build. The
-  guard now reruns the nested files once, the same policy `npm test` already
-  uses on Windows, and `goal.test.mjs` cleanup goes through
-  `test/helpers/remove-tree.mjs` (retries `ENOTEMPTY`/`EPERM`). Nested runs also
-  use `--test-concurrency=2`, matching the repository script.
-- **Evidence.** `npm run check` per branch: 1721 (PR #48), 1727 (#49), 1723
-  (#50), 0 failures, `check-pack` ok. CI `test` matrix green 4/4
-  (ubuntu/windows × Node 22/24) on each PR. Patches were replayed on
-  `e6c8481` before pushing; `git am` applied 01 → 02 and 03 cleanly and the
-  applied trees matched the branches.
+  guard now reruns the nested files once, matching the existing policy for
+  Windows flakiness in `.github/workflows/test.yml`, and `goal.test.mjs` cleanup
+  goes through `test/helpers/remove-tree.mjs` (retries `ENOTEMPTY`/`EPERM`).
+  Nested runs also use `--test-concurrency=2`, matching the repository script.
+- **Evidence.** `npm run check` per branch: 1721 (PR #48), 1727 (#49), 1729
+  (#50, measured on merge commit `2f82c3d`), 0 failures, `check-pack` ok. CI
+  `test` matrix green 4/4 (ubuntu/windows × Node 22/24) on each PR. Patches were
+  replayed on `e6c8481` before pushing; `git am` applied 01 → 02 and 03 cleanly
+  and the applied trees matched the branches.
 - **Release state.** `@xiangyixie/teamlead@1.0.1` exists on the registry
   (published 2026-12-17T13:42:50Z). Its `gitHead`
   `ffede92878f685668da49ed354b1a16e9fdf2497` matches tag `v1.0.1`, so
