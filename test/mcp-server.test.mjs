@@ -9,7 +9,9 @@ import {
   createToolHandlers,
   renderRunText,
   serveStdio,
+  toolFailureText,
 } from '../lib/mcp-server.js'
+import { corruptStateError } from '../lib/errors.js'
 
 const noPreflight = async () => ({ ok: true })
 
@@ -179,11 +181,61 @@ test('a runtime failure becomes a tool result with isError, so the caller can re
     arguments: { runId: 'run-missing' },
   }))
   assert.equal(missing.result.isError, true)
-  assert.match(missing.result.content[0].text, /unknown run run-missing/u)
+  // The shared error text points at `superagent_list`, a DSH tool this server
+  // does not expose; the caller must be told about a tool it can actually call.
+  assert.match(missing.result.content[0].text, /没有找到运行 run-missing/u)
+  assert.match(missing.result.content[0].text, /teamlead_list/u)
+  assert.doesNotMatch(missing.result.content[0].text, /superagent_/u)
 
   const noGoal = await server.handle(rpc('tools/call', { name: 'teamlead_run', arguments: {} }))
   assert.equal(noGoal.result.isError, true)
   assert.match(noGoal.result.content[0].text, /goal/u)
+})
+
+test('a run owned elsewhere is explained with this server’s own verbs', () => {
+  const owned = toolFailureText(
+    new Error('run 20260101T000000-abcd is still owned by a live process (pid 42); '
+      + 'resuming it here would run the same subtasks twice and double the spend. '
+      + 'Cancel it with superagent_cancel first, or wait for it to finish.'),
+  )
+  assert.match(owned, /还在别的进程里跑/u)
+  assert.match(owned, /20260101T000000-abcd/u)
+  assert.match(owned, /teamlead_status/u)
+  assert.match(owned, /teamlead_cancel/u)
+  assert.doesNotMatch(owned, /superagent_/u)
+
+  // Anything else keeps the runtime's own message instead of being rewritten.
+  assert.match(toolFailureText(new Error('spawn claude ENOENT')), /spawn claude ENOENT/u)
+})
+
+test('a run still active in this process is rewritten, not passed through', () => {
+  // Standalone MCP reaches this wording when a run is still in flight in the
+  // same process: the orchestrator names superagent_status / superagent_cancel,
+  // which this server never registers.
+  const owned = toolFailureText(
+    new Error('run 20260101T000000-abcd is still active in this process; '
+      + 'wait for it with superagent_status or cancel it'),
+  )
+  assert.match(owned, /还在别的进程里跑/u)
+  assert.match(owned, /20260101T000000-abcd/u)
+  assert.match(owned, /teamlead_status/u)
+  assert.match(owned, /teamlead_cancel/u)
+  assert.doesNotMatch(owned, /superagent_/u)
+})
+
+test('a damaged state file is explained without the DSH listing tool', () => {
+  const damaged = corruptStateError('run-1', '/tmp/state/run-1.json.corrupt-123')
+  const text = toolFailureText(damaged)
+  assert.match(text, /不是合法 JSON/u)
+  assert.match(text, /run-1/u)
+  assert.match(text, /\/tmp\/state\/run-1\.json\.corrupt-123/u)
+  assert.doesNotMatch(text, /superagent_/u)
+})
+
+test('a short run id is not replaced by a placeholder', () => {
+  const owned = toolFailureText(new Error('run r1 is already being started by pid 7'))
+  assert.match(owned, /\br1\b/u)
+  assert.doesNotMatch(owned, /<runId>/u)
 })
 
 test('notifications get no response, and unknown methods are reported', async () => {

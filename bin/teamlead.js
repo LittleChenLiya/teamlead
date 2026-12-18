@@ -188,6 +188,23 @@ function unknownRunLine(error) {
 }
 
 /**
+ * A second process resuming a run the first one still owns.
+ *
+ * The orchestrator's message names `superagent_cancel`, a DSH tool this binary
+ * does not have, and the raw error arrives with a stack. Both are replaced with
+ * the CLI verbs that exist here.
+ */
+function runOwnedLine(error) {
+  const detail = String(error?.message ?? error ?? '')
+  const runId = error?.runId
+    ?? (/\brun ([0-9A-Za-z][0-9A-Za-z-]{0,63})\b/u.exec(detail) ?? [])[1]
+    ?? '<runId>'
+  return `运行 ${runId} 还在别的进程里跑，这里接着跑会把同样的子任务跑两遍。`
+    + `先用 teamlead status ${runId} --wait 600 看进度；要停下就 teamlead cancel ${runId}；`
+    + `等它结束后再 teamlead resume ${runId}。`
+}
+
+/**
 /**
  * A state file that exists but cannot be parsed is not a missing run: the store
  * already moved it aside, and the user needs the path to look at.
@@ -733,6 +750,13 @@ if (invokedDirectly) {
     // A damaged file is a different problem with a different next step.
     if (error?.code === 'corrupt-state' || classifyError(error).id === 'corrupt') {
       process.stderr.write(`${corruptRunLine(error)}\n`)
+      process.exitCode = 1
+      return
+    }
+    // Resuming a run another process still owns is not a crash: the CLI names
+    // its own status/cancel verbs instead of the DSH tool names in the cause.
+    if (classifyError(error).id === 'run-owned') {
+      process.stderr.write(`${runOwnedLine(error)}\n`)
       process.exitCode = 1
       return
     }
