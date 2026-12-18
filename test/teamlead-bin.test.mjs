@@ -743,6 +743,82 @@ test('status --wait 0 reports a terminal run instead of calling it running', asy
   await alive.done.catch(() => {})
 })
 
+test('status without --wait reads one snapshot, and --wait is what waits', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const shared = ['--agent-command', agentCommand, '--state-dir', stateDir, '--cwd', workspace, '--no-preflight']
+  const alive = startBin('teamlead.js', [
+    'run', '写一份说明', ...shared, '--wait', '300', '--json',
+  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '3000' } })
+  const record = await waitForRunRecord(stateDir)
+
+  // The plain form used to inherit the 3600-second wait and block for the whole
+  // run (6006 ms measured); it is a file read now.
+  const plainStart = Date.now()
+  const plain = await startBin('teamlead.js', ['status', record.id, '--state-dir', stateDir]).done
+  const plainMs = Date.now() - plainStart
+  assert.equal(plain.code, 0, plain.stderr)
+  assert.match(plain.stdout, /还在跑/u)
+  assert.ok(plainMs < 2500, `plain status took ${plainMs}ms instead of returning at once`)
+
+  // `--wait` is the opt-in, and it still returns the finished report.
+  const waitStart = Date.now()
+  const waited = await startBin('teamlead.js', [
+    'status', record.id, '--state-dir', stateDir, '--wait', '60',
+  ]).done
+  assert.equal(waited.code, 0, waited.stderr)
+  assert.match(waited.stdout, /子任务已经执行/u)
+  assert.ok(Date.now() - waitStart > 2500, '--wait must wait for the run to end')
+  await alive.done.catch(() => {})
+})
+
+test('the wait default belongs to the command, and --wait 0 still means no wait', async () => {
+  const { parseArgs } = await import('../bin/teamlead.js')
+  assert.equal(parseArgs(['status', 'r1']).waitSeconds, 0)
+  assert.equal(parseArgs(['status', 'r1', '--wait', '5']).waitSeconds, 5)
+  assert.equal(parseArgs(['status', 'r1', '--wait', '0']).waitSeconds, 0)
+  // `run` and `resume` still wait for the merged report by default.
+  assert.equal(parseArgs(['run', '目标']).waitSeconds, 3600)
+  assert.equal(parseArgs(['resume', 'r1']).waitSeconds, 3600)
+})
+
+test('status prints the conflict files, both branches and the resolving command, once per error', async t => {
+  const { stateDir } = await tempDirs(t)
+  const runs = path.join(stateDir, 'runs')
+  await mkdir(runs, { recursive: true })
+  const id = '20261218T030303-abcd'
+  const reason = 'worker exited during the merge step'
+  await writeFile(path.join(runs, `${id}.json`), JSON.stringify({
+    id,
+    status: 'completed',
+    goal: '合并两份改动',
+    createdAt: '2026-12-18T03:03:03.000Z',
+    finishedAt: '2026-12-18T03:04:03.000Z',
+    subtasks: [{ index: 1, title: '写说明', status: 'completed', result: 'ok' }],
+    error: reason,
+    workspace: {
+      mode: 'git-worktree',
+      base: '/repo',
+      root: '/repo/.superagent/worktrees',
+      merges: [{
+        index: 2,
+        status: 'conflict',
+        files: ['notes.txt', 'src/app.js'],
+        branch: `superagent/${id}-w2`,
+        dir: `/repo/.superagent/worktrees/${id}/w2`,
+      }],
+    },
+  }), 'utf8')
+
+  const result = await startBin('teamlead.js', ['status', id, '--state-dir', stateDir]).done
+  assert.equal(result.code, 0, result.stderr)
+  // The same section and wording `superagent_status` gives, not a generic hint.
+  assert.match(result.stdout, /workspace conflict/u)
+  assert.match(result.stdout, /notes\.txt, src\/app\.js/u)
+  assert.match(result.stdout, new RegExp(`branch superagent/${id}-w2`, 'u'))
+  assert.match(result.stdout, new RegExp(`git -C "/repo" merge superagent/${id}-w2`, 'u'))
+  assert.equal(result.stdout.split(reason).length - 1, 1, `the error must be printed once:\n${result.stdout}`)
+})
+
 test('high budget flags are wired into the run limits', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const { done } = startBin('teamlead.js', [
