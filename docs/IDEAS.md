@@ -11,6 +11,43 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 第 8 轮
+
+### A. MCP 文本把对象型错误渲染成 `[object Object]`
+
+- **创意**：`renderRunText` 把 `run.error` 与子任务的 `error` 直接插进模板；错误是对象时，人和模型看到的是 `[object Object]`，失败原因与下一步一起丢掉。同批里关于 `superagent_answer` 的那半说法经复核不成立，拆出去、不并入本条。
+- **判决**：拆分。`[object Object]` 是真缺陷，可单独修（取值改成 `error.message ?? String(error)`，配一条渲染用例）；`superagent_answer` 那半不成立，不作为缺陷记录，也不作为本轮执行项。
+- **证据**：
+  - `lib/mcp-server.js` 的 `renderRunText`：子任务行 `（${item.error}）`、顶层 `原因：${summary.error}` 是直接插值。实跑 `renderRunText({ id: 'r1', status: 'failed', error: { message: 'x' }, subtasks: [{ index: 1, title: 't', status: 'failed', error: { code: 'E1' } }] })`，输出含 `原因：[object Object]` 与 `（[object Object]）`。
+  - `superagent_answer` 并非不存在：`lib/index.js` 约 3864 行 `name: 'superagent_answer'`，README 各语言版本都有说明。MCP 侧确实没有 answer 工具（`MCP_TOOL_NAMES` 只有 run/status/resume/list/report/cancel），但那是能力缺口，与渲染缺陷是两件事，不能用一句话合并修。
+- **执行**：未执行。
+- **产物**：无。
+
+### B. MCP 文本状态补工作区冲突段
+
+- **创意**：MCP 的 `teamlead_status` / `teamlead_report` 文本里没有 workspace；被拒绝合并的凭据文件、冲突文件、保留的 worktree 与手工收尾命令只有 CLI 和 DSH 插件看得到，编辑器里的模型不知道这次 run 还留着手工步骤。
+- **判决**：通过（本轮唯一执行项），按红队收窄：只改 `lib/mcp-server.js`（+2：import `describeWorkspace`；`renderRunText` 在 `原因：` 之后、未完成提示之前插一行 `lines.push(...describeWorkspace(run?.workspace))`）与 `test/mcp-server.test.mjs`（新增一个用例 + 现有用例里一行噪声守卫）。不改 `summarizeRun`、工具 schema、`teamlead_list`、`describeWorkspace` 文案、`lib/workspace.js`、CLI、`lib/orchestrator.js`；对所有 run 一律追加，不按 `merge.status` 过滤行——过滤等于把 `describeWorkspace` 的状态知识复制一份。
+- **证据**：
+  - `lib/workspace.js` 的 `describeWorkspace` 已产出 `workspace: [<index>] 拒绝合并 — 分支 … 里有凭据文件 …` 与 `git -C "<base>" merge --no-ff <branch>`（`blocked-credentials` 分支）；CLI 的 `printRun` 与 DSH 插件都调它，MCP 是唯一漏掉这个入口的。
+  - `lib/mcp-server.js` 的 `renderRunText` 原先只拼 id/状态/目标/子任务/原因/合并报告；`describeWorkspace` 对非对象或没有 workspace 的 run 返回 `[]`，所以插入点不需要额外判空。
+  - 覆盖测试：`test/mcp-server.test.mjs` 新增 `renderRunText carries the workspace section a refused merge needs`，夹具沿用 `test/teamlead-bin.test.mjs` 的 status 用例（merge 换成 `blocked-credentials` / `.env` / `superagent/run-w1`），断言 `workspace: [1] 拒绝合并`、`.env`、分支名与 `git -C "/repo" merge --no-ff superagent/run-w1`、段落在 `--- 合并报告 ---` 之前，以及 `summarizeRun(run)` 仍无 `workspace` 键；`renderRunText tells a caller how to keep waiting for an active run` 补一条 `assert.doesNotMatch(text, /workspace:/u)`。
+- **执行**：已执行。分支 `fix/mcp-workspace-section`，基线 `main` @ `f6f8b36`，功能与测试提交 `ea25ddf`（`lib/mcp-server.js` +2、`test/mcp-server.test.mjs` +41），本文件归档为第二个提交。验证：`node --test test/mcp-server.test.mjs` 21 通过（原 20 + 新 1）；`npm run check` 1730 通过，`check-pack` 127 个文件、93 个可达；把 `lib/mcp-server.js` 改动 stash 掉后新用例 1 个失败，排除空测试。已知代价（不是缺陷）：每次 git 隔离 run 的状态文本多 2 行固定说明，加上每个 merge 一行。
+- **产物**：环境没有 GitHub 写凭证，未推送、未开 PR。可 apply 的补丁与 PR 草稿在 `qa/mcp-workspace-section.patch` 与 `qa/mcp-workspace-section-pr.md`（`qa/` 被忽略，不进仓库）。
+
+### C. MCP 结构化输出也带 workspace
+
+- **创意**：把工作区信息一并放进 MCP 的 `structuredContent`，调用方按 `merges[].status` 自己渲染或统计，而不是解析文本。
+- **判决**：阻断。MCP 的结构化输出就是 `summarizeRun` 的字段集合，仓库里没有按 workspace 字段读它的调用方；先加字段等于替未来的消费者定 schema，而按 `merge.status` 分组展示又会把 `describeWorkspace` 的状态知识在客户端复制一份。下轮重提条件：出现真实按字段读取的调用方（例如客户端要按合并状态分组或统计拒绝合并次数），并先定好字段集、截断规则与旧字段的迁移方式。
+- **证据**：`lib/mcp-server.js` 的 `textResult` / `runResult` 只把 `summarizeRun(run)` 放进 `structuredContent`；全仓 `structuredContent` 只在该文件出现；merge 的状态分支（`merged`、`no-changes`、`kept-artifacts`、`kept-leftovers`、`blocked-credentials`、`conflict` 与兜底）都在 `lib/workspace.js` 的 `describeWorkspace` 里。
+- **执行**：未执行。
+- **产物**：无。
+
+### 下一轮候选
+
+1. 修 MCP 文本里的 `[object Object]`：`renderRunText` 的两处错误插值，配一条渲染用例。
+2. 渲染交接包：复用 `explainStatus` 的 blockers/nextSteps 与 `classifyRunFailure`，不新写判定。
+3. MCP 结构化输出带 workspace：等出现按字段读取的调用方，并先定字段集。
+
 ## 第 7 轮
 
 ### A. 终态 run 的失败归因（failure_kind）

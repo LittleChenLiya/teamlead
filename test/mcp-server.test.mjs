@@ -9,6 +9,7 @@ import {
   createToolHandlers,
   renderRunText,
   serveStdio,
+  summarizeRun,
   toolFailureText,
 } from '../lib/mcp-server.js'
 import { corruptStateError } from '../lib/errors.js'
@@ -367,4 +368,44 @@ test('renderRunText tells a caller how to keep waiting for an active run', () =>
   assert.match(text, /run run-9  running/u)
   assert.match(text, /teamlead_status/u)
   assert.match(text, /runId=run-9/u)
+  // No workspace in the record means no section: an editor model must not be
+  // told about isolation it never asked for.
+  assert.doesNotMatch(text, /workspace:/u)
+})
+
+test('renderRunText carries the workspace section a refused merge needs', () => {
+  const run = {
+    id: '20261218T030303-abcd',
+    status: 'completed',
+    goal: '合并两份改动',
+    createdAt: '2026-12-18T03:03:03.000Z',
+    finishedAt: '2026-12-18T03:04:03.000Z',
+    subtasks: [{ index: 1, title: '写说明', status: 'completed', result: 'ok' }],
+    error: 'worker exited during the merge step',
+    workspace: {
+      mode: 'git-worktree',
+      base: '/repo',
+      root: '/repo/.superagent/worktrees',
+      merges: [{
+        index: 1,
+        status: 'blocked-credentials',
+        files: ['.env'],
+        branch: 'superagent/run-w1',
+        dir: '/repo/.superagent/worktrees/run/w1',
+      }],
+    },
+  }
+
+  const text = renderRunText(run, '合并报告正文')
+  // Same wording as the CLI and the DSH plugin: one owner for the sentence.
+  assert.match(text, /workspace: \[1\] 拒绝合并/u)
+  assert.match(text, /\.env/u)
+  assert.match(text, /superagent\/run-w1/u)
+  assert.match(text, /git -C "\/repo" merge --no-ff superagent\/run-w1/u)
+  assert.ok(
+    text.indexOf('拒绝合并') < text.indexOf('--- 合并报告 ---'),
+    `the workspace section must come before the report:\n${text}`,
+  )
+  // The structured result stays as it was; the section is text only.
+  assert.equal(Object.hasOwn(summarizeRun(run), 'workspace'), false)
 })
