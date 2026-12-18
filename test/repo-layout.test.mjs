@@ -54,6 +54,27 @@ test('the bin map points at shipped files that exist', () => {
   }
 })
 
+test('the install commands in the docs name the version this package publishes', async () => {
+  // 1.0.1 shipped while README and DETAIL still told readers to install 1.0.0.
+  // A pinned install command is the one doc line that must move with the
+  // version, so it is checked instead of remembered. Prose that mentions an
+  // older version in passing (the migration note) is not an install command.
+  const patterns = [
+    /dsh plugin[^\n]*add @xiangyixie\/teamlead@(\d+\.\d+\.\d+)/gu,
+    /\*\*(?:Package name|包名)\*\*[:：]\s*`@xiangyixie\/teamlead@(\d+\.\d+\.\d+)`/gu,
+  ]
+  const files = ['README.md', 'README.en.md', 'README.zh.md', 'docs/DETAIL.md', 'docs/DETAIL.zh.md']
+  for (const file of files) {
+    const text = await readFile(path.join(packageRoot, file), 'utf8')
+    const named = patterns.flatMap(pattern => [...text.matchAll(pattern)].map(match => match[1]))
+    assert.ok(named.length > 0, `${file} must show the versioned install command`)
+    for (const version of named) {
+      assert.equal(version, pkg.version,
+        `${file} tells the reader to install ${version}, but this package is ${pkg.version}`)
+    }
+  }
+})
+
 test('npm test executes every test file in test/', async () => {
   const script = pkg.scripts?.test ?? ''
   assert.ok(script.includes('--test'), 'the test script must run the node test runner')

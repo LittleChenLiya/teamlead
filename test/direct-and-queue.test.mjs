@@ -2,6 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createOrchestrator, normalizeMode } from '../lib/orchestrator.js'
+import { cleanRunWorkspaces, trackRunWorkspaces } from './helpers/worktree-runs.mjs'
+
+// Workspace isolation writes real worktrees into this checkout; remove the run
+// directories this file created once it finishes.
+const runWorkspaceIds = []
+test.after(() => cleanRunWorkspaces(runWorkspaceIds))
 
 const BASE_CONFIG = {
   maxSubtasks: 6,
@@ -133,6 +139,7 @@ function orchestratorWith({ store = memoryStore(), spawner, config = {}, setTime
     ...(setTimer ? { setTimer } : {}),
     ...(clearTimer ? { clearTimer } : {}),
   })
+  trackRunWorkspaces(orchestrator, runWorkspaceIds)
   return { orchestrator, store, notifications }
 }
 

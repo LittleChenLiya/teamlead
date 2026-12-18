@@ -7,6 +7,12 @@ import test from 'node:test'
 import { apply } from '../lib/index.js'
 import { createGuard } from '../lib/guard.js'
 import { approvePlan, createCandidatePlanPreview } from '../lib/plan-preview.js'
+import { cleanRunWorkspaces } from './helpers/worktree-runs.mjs'
+
+// The integration test below mounts the real plugin, which builds its
+// orchestrator on this checkout; remove the run directory it leaves there.
+const runWorkspaceIds = []
+test.after(() => cleanRunWorkspaces(runWorkspaceIds))
 
 const BASE = {
   cwd: 'C:\\work\\proj',
@@ -723,6 +729,7 @@ test('a blocked worker call reaches status and the final report', async () => {
     assert.match(rendered, /cmd\/recursive-force-delete/)
     const runId = /run (\S+) —/.exec(rendered)?.[1]
     assert.ok(runId, 'the started result carries the run id')
+    runWorkspaceIds.push(runId)
 
     const status = await tools.get('superagent_status').execute({ run_id: runId })
     assert.match(status, /guard: 1 tool call\(s\) blocked/)

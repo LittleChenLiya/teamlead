@@ -12,6 +12,12 @@ import {
   sanitizeUserText,
 } from '../lib/user-memory.js'
 import { createOrchestrator } from '../lib/orchestrator.js'
+import { cleanRunWorkspaces, trackRunWorkspaces } from './helpers/worktree-runs.mjs'
+
+// Workspace isolation writes real worktrees into this checkout; remove the run
+// directories this file created once it finishes.
+const runWorkspaceIds = []
+test.after(() => cleanRunWorkspaces(runWorkspaceIds))
 import { apply } from '../lib/index.js'
 
 const BASE_CONFIG = {
@@ -305,6 +311,7 @@ test('the second run reads what the first run stored, and it reaches the prompt'
       notify: () => {},
       log: () => {},
     })
+    trackRunWorkspaces(orchestrator, runWorkspaceIds)
 
     const first = await orchestrator.start({ goal: 'pick a queue implementation', parentSessionId: 's1', parent: { id: 's1' } })
     const finished = await orchestrator.status(first.id, 10)
@@ -342,6 +349,7 @@ test('without the profile enabled the prompts and the state directory are unchan
       notify: () => {},
       log: () => {},
     })
+    trackRunWorkspaces(orchestrator, runWorkspaceIds)
     const run = await orchestrator.start({ goal: 'a task', parentSessionId: 's1', parent: { id: 's1' } })
     await orchestrator.status(run.id, 10)
     for (const call of calls) {
