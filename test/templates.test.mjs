@@ -15,6 +15,12 @@ import {
 } from '../lib/templates.js'
 import { dedupeKeyOf } from '../lib/orchestrator.js'
 import { apply } from '../lib/index.js'
+import { cleanRunWorkspaces } from './helpers/worktree-runs.mjs'
+
+// The plugin mounts its orchestrator on this checkout; remove the run
+// directories these tests leave there.
+const runWorkspaceIds = []
+test.after(() => cleanRunWorkspaces(runWorkspaceIds))
 
 const VALUES = {
   symptom: 'TypeError: cannot read properties of undefined (reading "id") while listing runs',
@@ -303,6 +309,7 @@ test('an expanded template is a normal goal: same planner, same plan, same limit
       assert.match(plannerPrompts[0], /Work in this order/)
 
       const runId = /run ([0-9A-Za-z-]+) —/.exec(started)?.[1]
+      if (runId) runWorkspaceIds.push(runId)
       const run = JSON.parse(await fsp.readFile(path.join(stateDir, 'runs', `${runId}.json`), 'utf8'))
       assert.equal(run.goal, goal)
       assert.equal(run.dedupeKey, dedupeKeyOf(goal), 'the expanded goal gets the identity of a typed goal')
@@ -354,6 +361,7 @@ test('starting from a template still hits the active-run quota', async () => {
       const started = await call('superagent_start', { goal: bugfixGoal })
       const runId = /run ([0-9A-Za-z-]+) —/.exec(started)?.[1]
       assert.ok(runId, started)
+      runWorkspaceIds.push(runId)
 
       const research = await call('superagent_template', {
         action: 'expand',

@@ -103,6 +103,12 @@ wired by the user, so each claim below says how far it was verified.
    inside this checkout fails with `'teamlead' is not recognized`. npm treats
    the project itself as providing the package, skips the install, and then has
    no shim to run. Run the smoke test from any other directory.
+8. `[ ]` Release order: update the files a version guard reads **before**
+   running `npm run check`. `test/repo-layout.test.mjs` requires every install
+   command in README / DETAIL to match `package.json`, and
+   `test/claude-plugin.test.mjs` compares `plugin.json` with `package.json`. Bump
+   `package.json` and those files in one commit, then run the check; a branch
+   that only bumps `package.json` goes red for a reason that is not the release.
 
 ---
 

@@ -16,7 +16,7 @@ Long-horizon autonomous runs: give it one goal and it plans parallel subtasks, r
 
 The desktop app's Add plugin dialog accepts any of these three inputs:
 
-1. **Package name**: `@xiangyixie/teamlead@1.0.0`
+1. **Package name**: `@xiangyixie/teamlead@1.0.1`
 2. **GitHub repository**: `https://github.com/LittleChenLiya/teamlead`
 3. **Local directory**: `file:` followed by the absolute path of the checkout
 

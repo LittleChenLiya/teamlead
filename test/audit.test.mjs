@@ -17,6 +17,12 @@ import { AUDIT_VERSION, createAuditor, createAuditLog, filterEvents, toCsv } fro
 import { commandMatches, createPolicyLoader, decide, parsePolicy, pathMatches } from '../lib/policy.js'
 import { createOrchestrator } from '../lib/orchestrator.js'
 import { createStore } from '../lib/store.js'
+import { cleanRunWorkspaces, trackRunWorkspaces } from './helpers/worktree-runs.mjs'
+
+// Workspace isolation writes real worktrees into this checkout; remove the run
+// directories this file created once it finishes.
+const runWorkspaceIds = []
+test.after(() => cleanRunWorkspaces(runWorkspaceIds))
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const AUDIT_MODULE = pathToFileURL(path.join(HERE, '..', 'lib', 'audit.js')).href
@@ -419,6 +425,7 @@ test('the plugin refuses a start the policy denies and records it', async () => 
         throw new Error('a denied start must not spawn anything')
       },
     })
+    trackRunWorkspaces(orchestrator, runWorkspaceIds)
 
     await assert.rejects(
       () => orchestrator.start({ goal: 'refused goal', parentSessionId: 'session-1', parent: { id: 'session-1' } }),
@@ -474,6 +481,7 @@ test('a start held for confirmation needs approve_policy, which is logged', asyn
         }
       },
     })
+    trackRunWorkspaces(orchestrator, runWorkspaceIds)
 
     await assert.rejects(
       () => orchestrator.start({ goal: 'needs a nod', parentSessionId: 'session-1', parent: { id: 'session-1' } }),

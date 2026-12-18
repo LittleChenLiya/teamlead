@@ -22,6 +22,17 @@ teamlead doctor                      # 先检查 claude / codex 找不找得到
 
 换别的命令也行：`--agent-command "gemini -p -"`，只要它从 stdin 读 prompt、把答案写到 stdout；整条命令也可以放进 `TEAMLEAD_AGENT_COMMAND`。
 
+### 花费与时长硬闸（1.0.1）
+
+`--max-calls`、`--max-tokens`、`--deadline` 是三道互相独立的闸，各自统计的东西不同：
+
+- **`--max-calls`** 统计整个 run 启动的子进程，包含规划尝试和修复重试。`--max-calls 2` 通常是「一次规划 + 一个子任务」，不是两个子任务。
+- **`--max-tokens`** 依赖子 agent 上报 usage。手写的 `--agent-command` 一般不上报，这道闸不会触发；调用次数与时长限制照旧生效。
+- **`--deadline`** 是单次执行窗口，不是整个 run：排队结束和每次 `resume` 都会重新计时。写 `0` 会被拒绝，不会当成「不限」。
+
+`resume` 只能收紧这些上限，不能放宽；被上限停下的 run 需要新开一次，而不是给旧 run 加预算。
+
+
 Claude Code / Cursor 里想直接派活，就把下面这段加进 MCP 配置（暴露 `teamlead_run`、`teamlead_status`、`teamlead_resume`、`teamlead_list`、`teamlead_report`、`teamlead_cancel` 六个工具）：
 
 ```json
@@ -69,7 +80,7 @@ teamlead 把这件事接过去：你说一句目标，它负责拆、负责跑�
 命令行：
 
 ```bash
-dsh plugin --profile web add @xiangyixie/teamlead@1.0.0
+dsh plugin --profile web add @xiangyixie/teamlead@1.0.1
 ```
 
 升级时把版本号换成新的：不写版本号时，pnpm 的"最小发布年龄"策略可能跳过刚发布的版本，装到一个旧的却报告成功。

@@ -15,10 +15,11 @@ import { promisify } from 'node:util'
  * real `superagent/*` worktrees there. The behaviour assertions never notice,
  * because a stale worktree changes nothing they look at.
  *
- * The guard runs the files that used to leak against a throwaway clone of this
+ * The guards run the files that used to leak against a throwaway clone of this
  * checkout. A clone has its own refs, so suites running in parallel in this
- * checkout cannot add branches to it and turn the assertion into noise; what the
- * guard measures is only what the three files themselves do.
+ * checkout cannot add branches to it and turn the assertion into noise; what a
+ * guard measures is only what the files it runs themselves do. The second guard
+ * counts the fixture directories left in the temp directory instead.
  */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -42,20 +43,14 @@ const withGit = gitReady
   ? test
   : (name, fn) => test(name, { skip: 'this directory is not a git worktree' }, fn)
 
-/** Count the worktrees and `superagent/*` branches of one checkout. */
-async function footprintAt(directory) {
-  const options = { cwd: directory, encoding: 'utf8', windowsHide: true }
-  const [worktrees, branches] = await Promise.all([
-    execFileAsync('git', ['worktree', 'list', '--porcelain'], options),
-    execFileAsync('git', ['branch', '--list', 'superagent/*'], options),
-  ])
-  return {
-    worktrees: String(worktrees.stdout).split('\n').filter(line => line.startsWith('worktree ')).length,
-    branches: String(branches.stdout).split('\n').filter(line => line.trim()).length,
-  }
-}
-
-withGit('the board, inject and plugin tests leave their own checkout clean', async t => {
+/**
+ * A throwaway copy of this checkout.
+ *
+ * A clone has its own refs, so suites running in parallel in this checkout
+ * cannot add branches to it and turn the assertion into noise; what a guard
+ * measures is only what the files it runs actually do.
+ */
+async function cloneCheckout(t) {
   const base = await fsp.mkdtemp(path.join(os.tmpdir(), 'teamlead-guard-'))
   t.after(() => fsp.rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const copy = path.join(base, 'repo')
@@ -74,35 +69,120 @@ withGit('the board, inject and plugin tests leave their own checkout clean', asy
       return !['.git', 'node_modules', '.superagent', 'qa'].includes(top)
     },
   })
+  return copy
+}
 
-  const before = await footprintAt(copy)
+/** Run test files in `copy`; resolves with the outcome instead of throwing. */
+async function runTests(copy, files, env = process.env) {
   // `NODE_TEST_CONTEXT` marks this process as a runner child; passing it on
   // makes the nested `node --test` skip every file instead of running it.
-  const env = { ...process.env }
-  delete env.NODE_TEST_CONTEXT
+  const childEnv = { ...env }
+  delete childEnv.NODE_TEST_CONTEXT
   // `execFile` resolves only on exit 0; a rejection (non-zero or a signal) is
   // kept as `ok: false`, so a killed child can never look like a pass.
-  const child = await execFileAsync(process.execPath, [
+  const run = () => execFileAsync(process.execPath, [
     '--test',
     '--test-reporter=tap',
-    path.join('test', 'board.test.mjs'),
-    path.join('test', 'inject.test.mjs'),
-    path.join('test', 'plugin.test.mjs'),
+    // Same concurrency as `npm test` (2). The default derives from the CPU
+    // count, and on a 4-vCPU runner the extra parallelism made the existing SSE
+    // ordering test flap.
+    '--test-concurrency=2',
+    ...files.map(file => path.join('test', file)),
   ], {
     cwd: copy,
-    env,
+    env: childEnv,
     encoding: 'utf8',
     windowsHide: true,
     maxBuffer: 32 * 1024 * 1024,
   }).then(result => ({ ...result, ok: true }))
     .catch(error => ({ ...error, ok: false }))
 
-  assert.equal(child.signal ?? null, null, `the child was killed by ${child.signal}:\n${child.stderr ?? ''}`)
-  assert.equal(child.ok, true, `the child tests must pass first:\n${child.stderr ?? child.stdout}`)
+  // CI runs `npm test` twice because Windows file locking makes a few timing
+  // tests flaky. The guard runs the same files, so it needs the same tolerance;
+  // otherwise it reports a known flake as a side effect of the code under test.
+  let outcome = await run()
+  if (!outcome.ok) outcome = await run()
+  return outcome
+}
+
+/** Count the worktrees and `superagent/*` branches of one checkout. */
+async function footprintAt(directory) {
+  const options = { cwd: directory, encoding: 'utf8', windowsHide: true }
+  const [worktrees, branches] = await Promise.all([
+    execFileAsync('git', ['worktree', 'list', '--porcelain'], options),
+    execFileAsync('git', ['branch', '--list', 'superagent/*'], options),
+  ])
+  return {
+    worktrees: String(worktrees.stdout).split('\n').filter(line => line.startsWith('worktree ')).length,
+    branches: String(branches.stdout).split('\n').filter(line => line.trim()).length,
+  }
+}
+
+/**
+ * Run directories left under `.superagent/worktrees`; empty when nothing leaked.
+ *
+ * The directory itself and a `.gitignore` (`*`) are created on purpose, so only
+ * subdirectories count: a run that forgot to remove `<runId>` leaves one.
+ */
+async function runDirectories(directory) {
+  try {
+    const entries = await fsp.readdir(path.join(directory, '.superagent', 'worktrees'), { withFileTypes: true })
+    return entries.filter(entry => entry.isDirectory()).map(entry => entry.name)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+withGit('the board, inject, plugin and unit tests leave their own checkout clean', async t => {
+  const copy = await cloneCheckout(t)
+
+  const before = await footprintAt(copy)
+  const child = await runTests(copy, [
+    'board.test.mjs',
+    'inject.test.mjs',
+    'plugin.test.mjs',
+    // These build orchestrators without a cwd, so isolation used to create real
+    // worktrees here and left one empty run directory (`<runId>`) behind per
+    // run; the workers were removed, the run directory was not.
+    'audit.test.mjs',
+    'console.test.mjs',
+    'dialog.test.mjs',
+    'direct-and-queue.test.mjs',
+    'goal.test.mjs',
+    'guard.test.mjs',
+    'templates.test.mjs',
+    'user-memory.test.mjs',
+  ])
+
+  assert.equal(child.signal ?? null, null, `the child was killed by ${child.signal}:\n${child.stderr || child.stdout || ''}`)
+  assert.equal(child.ok, true, `the child tests must pass first:\n${child.stderr || child.stdout || ''}`)
   assert.match(String(child.stdout ?? ''), /# pass [1-9]\d*/u, 'the child must actually run the tests')
 
   const after = await footprintAt(copy)
   assert.ok(after.worktrees <= before.worktrees,
     `the checkout gained ${after.worktrees - before.worktrees} worktree(s)`)
   assert.equal(after.branches, 0, 'the checkout kept superagent/* branches')
+  // `git worktree list` and the branch list stay clean even when release only
+  // deletes the workers and leaves the run directory itself behind, so the
+  // empty `<runId>` directories have to be counted on their own.
+  assert.deepEqual(await runDirectories(copy), [],
+    'the checkout kept run directories under .superagent/worktrees')
+})
+
+withGit('the workspace tests leave no fixture behind in the temp directory', async t => {
+  const copy = await cloneCheckout(t)
+  const temp = await fsp.mkdtemp(path.join(os.tmpdir(), 'teamlead-guard-tmp-'))
+  t.after(() => fsp.rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+  // `os.tmpdir()` reads TMPDIR on POSIX and TEMP/TMP on Windows; set all three
+  // so the fixture directories land where this test can count them.
+  const child = await runTests(copy, ['workspace.test.mjs'], { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp })
+
+  assert.equal(child.signal ?? null, null, `the child was killed by ${child.signal}:\n${child.stderr || child.stdout || ''}`)
+  assert.equal(child.ok, true, `the child tests must pass first:\n${child.stderr || child.stdout || ''}`)
+  assert.match(String(child.stdout ?? ''), /# pass [1-9]\d*/u, 'the child must actually run the tests')
+
+  // Real repositories with real worktrees are the largest thing the suite
+  // writes; a run used to leave tens of them behind.
+  assert.deepEqual(await fsp.readdir(temp), [], 'the workspace fixtures were left in the temp directory')
 })

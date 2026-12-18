@@ -18,6 +18,27 @@ import { removeTree } from './helpers/remove-tree.mjs'
 
 const execFileAsync = promisify(execFile)
 
+/**
+ * Every throwaway directory this file creates, removed once the file finishes.
+ *
+ * The fixtures are real repositories with real worktrees, so they are the
+ * largest thing the suite writes; without this the checkout accumulated tens of
+ * megabytes under the system temp directory after every run.
+ */
+const tempDirs = new Set()
+test.after(async () => {
+  const dirs = [...tempDirs]
+  tempDirs.clear()
+  await Promise.all(dirs.map(dir => removeTree(dir).catch(() => {})))
+})
+
+/** `mkdtemp` with the cleanup above already attached. */
+async function tempDir(prefix) {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix))
+  tempDirs.add(dir)
+  return dir
+}
+
 /** Run git in `cwd`, failing the test on a non-zero exit. */
 async function git(cwd, args) {
   const { stdout } = await execFileAsync('git', args, {
@@ -29,7 +50,7 @@ async function git(cwd, args) {
 
 /** A committed repository with one tracked file. */
 async function makeRepo(files = { 'notes.txt': 'line one\nline two\n' }) {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-ws-'))
+  const dir = await tempDir('dsh-ws-')
   await git(dir, ['init', '-b', 'main'])
   // A machine-wide `core.autocrlf=true` would rewrite every checked-out file to
   // CRLF, so content assertions would test the runner's git config, not the
@@ -54,7 +75,7 @@ function managerFor(baseDir) {
 }
 
 test('a directory that is not a git repository is reported instead of isolated', async () => {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-ws-plain-'))
+  const dir = await tempDir('dsh-ws-plain-')
   const manager = managerFor(dir)
   const verdict = await manager.probe()
   assert.equal(verdict.ok, false)
@@ -97,7 +118,7 @@ test('checkouts live inside the repository, the host sandbox writable boundary',
 
 test('a repository outside the sandbox boundary gets a pool inside the boundary', async () => {
   const repo = await makeRepo()
-  const boundary = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-boundary-'))
+  const boundary = await tempDir('dsh-boundary-')
   const manager = createWorkspaceManager({ baseDir: repo, boundary, sleep: () => Promise.resolve() })
   const work = await manager.prepare({ runId: 'run-out', index: 1 })
   assert.equal(work.ok, true, work.reason)
@@ -109,7 +130,7 @@ test('a repository outside the sandbox boundary gets a pool inside the boundary'
 
 test('a linked worktree pool cannot redirect writes outside the sandbox', async () => {
   const repo = await makeRepo()
-  const outside = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-ws-outside-'))
+  const outside = await tempDir('dsh-ws-outside-')
   const link = path.join(repo, 'linked-pool')
   await fsp.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
   const manager = createWorkspaceManager({ root: 'linked-pool', baseDir: repo, sleep: () => Promise.resolve() })
@@ -125,7 +146,7 @@ test('a linked worktree pool cannot redirect writes outside the sandbox', async 
 
 test('a linked worker directory cannot redirect a checkout outside the sandbox', async () => {
   const repo = await makeRepo()
-  const outside = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-worker-outside-'))
+  const outside = await tempDir('dsh-worker-outside-')
   const manager = managerFor(repo)
   assert.equal((await manager.probe()).ok, true)
   await fsp.symlink(outside, path.join(manager.root, 'run-deep'), process.platform === 'win32' ? 'junction' : 'dir')
@@ -666,7 +687,7 @@ test('a declared symlink pointing outside the checkout is refused and named', as
   const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'leak.txt\n' })
   const manager = managerFor(repo)
   const work = await manager.prepare({ runId: 'run-link-out', index: 1 })
-  const outsideDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-secret-'))
+  const outsideDir = await tempDir('dsh-secret-')
   const secret = path.join(outsideDir, 'secret.txt')
   await fsp.writeFile(secret, 'secret\n', 'utf8')
   await fsp.symlink(secret, path.join(work.dir, 'leak.txt'), 'file')

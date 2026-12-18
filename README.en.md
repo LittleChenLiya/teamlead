@@ -64,6 +64,16 @@ teamlead doctor                      # which command is used, where state lives
 
 `doctor` lists whether `claude` / `codex` / `opencode` are found, and when it falls back to the copy a desktop app installed. Child agents use those CLIs' own login state; teamlead never stores a key.
 
+### Hard ceilings on spend and time (1.0.1)
+
+`--max-calls`, `--max-tokens` and `--deadline` are three independent limits, and each one counts something different:
+
+- **`--max-calls`** counts every child process the run starts, including planning attempts and repair retries. `--max-calls 2` is usually "one planning attempt + one subtask", not two subtasks.
+- **`--max-tokens`** only works when the child agent reports usage. A custom `--agent-command` usually reports nothing, so this ceiling never trips; the call count and the deadline still apply.
+- **`--deadline`** is one execution window, not the whole run: finishing a queue and every `resume` restart it. `0` is rejected instead of being read as "no limit".
+
+A resume can tighten a ceiling but never raise it; a run stopped by one of them needs a new run, not a bigger budget on the old one.
+
 ### OpenCode: the desktop app already brings a CLI
 
 The OpenCode desktop installer ships a CLI. On Windows teamlead finds it by itself, with nothing extra to install and nothing to add to PATH:
@@ -210,7 +220,7 @@ The plugin carries no second implementation: a few command files and one `.mcp.j
 Installed as a plugin, the sidebar gains a **Superagent** entry: every task line's progress, your mid-run corrections, approval cards and artifacts stay in one conversation, and a host restart resumes the run.
 
 ```bash
-dsh plugin --profile web add @xiangyixie/teamlead@1.0.0
+dsh plugin --profile web add @xiangyixie/teamlead@1.0.1
 ```
 
 Bump that version when you upgrade. Installing without a version lets pnpm's minimum-release-age policy skip a fresh release and report success for an older one.

@@ -9,6 +9,7 @@ import { createConsole } from '../lib/console.js'
 import { createOrchestrator } from '../lib/orchestrator.js'
 import { createStore } from '../lib/store.js'
 import { createRouter } from '../lib/router.js'
+import { cleanRunWorkspaces, trackRunWorkspaces } from './helpers/worktree-runs.mjs'
 import { createDevicePairingStore } from '../lib/device-pairing.js'
 import { createSourceStore } from '../lib/sources/store.js'
 import { createSourceIngress } from '../lib/sources/ingress.js'
@@ -24,6 +25,11 @@ const BASE_CONFIG = {
   maxModelCallsPerRun: 0,
   maxTokensPerRun: 0,
 }
+
+// Workspace isolation writes real worktrees into this checkout; remove the run
+// directories this file created once it finishes.
+const runWorkspaceIds = []
+test.after(() => cleanRunWorkspaces(runWorkspaceIds))
 
 function completed(text) {
   return { output: [{ type: 'text', text }], stopReason: 'completed' }
@@ -477,6 +483,7 @@ async function realOrchestrator(state, { attention = false } = {}) {
     }),
     log: () => {},
   })
+  trackRunWorkspaces(orchestrator, runWorkspaceIds)
   return { store, orchestrator }
 }
 
