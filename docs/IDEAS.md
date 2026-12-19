@@ -11,6 +11,51 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 第 9 轮
+
+### A. `resume --dry-run`：续跑前先看清要跑什么
+
+- **创意**：被中断的 run 用 `teamlead resume <runId>` 只能直接续跑；想先知道「会从哪条子任务接着跑、后端还是不是当初那个、这次还剩多少调用与预算」的人，只能先 `status --json` 再自己拼。加一个 `--dry-run` 把同一份解释打印出来但不启动进程。
+- **判决**：建议本轮不做。它要动 CLI 的参数解析与 `resume` 主流程（新增一条只读分支 + 「不启动」的保证），属于新增入口而不是修现状；红队把本轮唯一名额给了 B。
+- **证据**：`bin/teamlead.js` 的命令集合是 `run/demo/status/resume/list/report/cancel`（约 487 行），`resume` 分支读到 run 记录后直接进 preflight 与执行（约 509–516 行），没有只读分支；`explainStatus` 已经能给出后端、未完成子任务、blockers 与 nextSteps，缺的是把这份解释接到 resume 前面的那一步，不是新判定。
+- **执行**：未执行。
+- **产物**：无。
+
+### B. 批准页显示计划形状（层数与最宽一层）
+
+- **创意**：批准页只有「预计 N 次模型调用 · tokens · 成本」，看不出计划是一条 3 层串行链还是 1 层扇出 3 条。要按「批准」的人缺一个形状判断：同样的调用数，串行和扇出的等待与风险不一样。
+- **判决**：通过，本轮唯一执行项，按红队收窄：`lib/plan-preview.js` 只在 preview 顶层加派生字段 `schedule = { rounds, width }`（取自 `buildGraph` 现有的 `dag.levels`），`lib/client.js` 的 `PlanPreviewView` 只加一行中文；**不做** `cappedBy`、**不读** `limits.maxParallel`、**不进** `previewProjection`，`inputSnapshot` / `planDigest` / `riskLevel` / `canApprove` / `approvePlan` 一律不动。
+- **证据**：
+  - 消费者是批准页前的人：`lib/client.js` 的 `PlanPreviewView` 由「执行前候选计划」面板（约 4507 行）和 run 详情（约 6783 行）两处渲染，都是人做批准决定的界面；机器侧没有任何按 `schedule` 读的调用方，所以它只是展示字段。
+  - 不进 projection 是硬约束：`assertPreviewIntegrity`（约 1229 行）比对的是 `previewProjection`，`approvePlan` 对已挂起的旧审批会用它复算；`schedule` 一旦进清单，1.0.1 下批准过的计划重新校验就会集体 `PLAN_TAMPERED`。
+  - 串行工作区：`lib/orchestrator.js` 约 2194 行在 `run.workspace.serial` 时把并发压到 1，`lib/index.js` 约 792 行在 host workspace provider 下把 `maxParallel` 强制为 1。所以文案只能写「至少 N 轮」，写「每轮最多 N 条」会说谎。
+  - 覆盖测试：`test/plan-preview.test.mjs` 新增三条——三层链式计划 `{ rounds: 3, width: 1 }`、3 条互不依赖 `{ rounds: 1, width: 3 }`（候选预览 2 层链同样断言）、环状计划与零子任务计划 `schedule` 为 `null` 且 `dependency_cycle` 行为不变；另有「改写或删掉 `schedule` 后 `approvePlan` 仍按原 digest 通过」证明它不在 projection 里。既有 `BASELINE_DIGEST` 字面量断言未改。
+- **执行**：已执行。分支 `feat/plan-shape-preview`，基线 `main` @ `a4c4c23`，功能与测试提交 `3fa2de8`（`lib/plan-preview.js` +9、`lib/client.js` +3、`test/plan-preview.test.mjs` +49），本文件归档为第二个提交。验证：`node --test test/plan-preview.test.mjs` 28 通过（原 25 + 新 3）；`npm run check` 1733 通过，`check-pack` 127 个文件、93 个可达；把 `lib/plan-preview.js` 的改动 stash 掉后新 3 条用例全部失败，排除空测试。UI 用真实组件 + 仓库自带 CSS 渲染后按 1440 / 700 / 375 三档量过：`scrollWidth` 等于视口宽、无横向溢出，那一行文字完整显示。
+- **产物**：分支 `feat/plan-shape-preview` 已推送，PR [#54](https://github.com/LittleChenLiya/teamlead/pull/54)，按管理员通道 `gh pr merge --squash --admin` 合并到 `main`；`qa/plan-shape-preview.patch` 与 `qa/plan-shape-preview-pr.md` 只是本地备份，`qa/` 被忽略、不进仓库。
+
+### C. `teamlead failures`：把失败归因单列成命令
+
+- **创意**：新增一个子命令，列出最近 run 的失败归因（planning / environment / budget / delivery / tool / unknown），让人不必逐个 `status` 就能按原因分组看最近的失败。
+- **判决**：推迟。归因本身已经在，缺的是「跨 run 的列表视图」；这要新增 CLI 子命令、JSON 契约与筛选参数，属于 1.0 之后的新能力（产品决策：status 三分法、failure_kind 这类种子等 1.0 发布后再做）。
+- **证据**：`lib/orchestrator.js` 已导出 `classifyRunFailure`（约 1133 行）与 `failureKindLine`（约 1201 行），`bin/teamlead.js` 的 `printRun` 已经在原因之后打印一行归因；CLI 命令集合里没有 `failures`（约 487 行），`teamlead_list` 也没有按归因筛选的参数。也就是说它是既有能力的聚合视图，不是缺口修复。
+- **执行**：未执行。
+- **产物**：无。
+
+### 红队核出的 6 处事实更正
+
+1. `dag.levels` 的每一项是「一个任务 + 它的层号」，不是「一层」。`rounds` 不能取 `levels.length`：那是任务数，三层链式计划只是恰好等于 3，换成「4 条任务、2 层」就会算成 4 轮。必须 `max(level) + 1`。见 `lib/plan-preview.js` 约 755–768 行。
+2. 环状计划下 `levels` 是 `[]`（`acyclic` 为 false 时不会填），直接 `Math.max(...[])` 得到 `-Infinity`，`rounds` 会变成 `-Infinity + 1`。所以必须显式判空返回 `null`，不能靠默认值兜。
+3. 「加个字段给批准页看」和「加进 `previewProjection`」是两件事。`assertPreviewIntegrity`（约 1229 行）用 projection 复算旧审批，`schedule` 进去会让 1.0.1 已批准的预览在重新校验时集体 `PLAN_TAMPERED`。字段只能挂在 projection 之外。
+4. `limits.maxParallel` 不是「不存在」，而是「预览入口读不到」：它真实存在于 run 层（`lib/index.js` 约 156 行 `DEFAULTS.maxParallel = 4`），并在 host workspace provider 下被强制为 1（约 792 行）。但 `lib/client.js` 的 `planFromRun`、控制台的 `/plan-preview` 请求都没有把它带进预演用的 `limits`，`lib/plan-preview.js` 的 `normaliseLimits` 也不认识这个键。结论不变（`cappedBy` 会恒为 `null`），但理由是入口没传，不是字段不存在。
+5. 串行工作区确实会把并发压到 1：`lib/orchestrator.js` 约 2194 行在 `run.workspace.serial` 为真时把 `maxParallel` 降为 1，约 2204 行把 `serial` 记为 `maxParallel <= 1`。所以任何「每轮最多 N 条」的文案在被串行化时会说错，只能写「至少 N 轮」。
+6. preview 有两种形状：`createPlanPreview`（`kind: 'plan-preview'`）与 `createCandidatePlanPreview`（`kind: 'candidate-plan-preview'`，内部复用 legacy 的 `dag`）。批准按钮在候选计划上，run 详情的预览是 legacy；只在其中一处加字段，另一处会缺这行。
+
+### 下一轮候选
+
+1. `teamlead resume --dry-run`：复用 `explainStatus` 的解释，只打印不启动，先把「不启动」写进测试。
+2. 让预览入口带上 `maxParallel`：这样 `schedule` 才有条件说出「这层会被压到几条」，但必须先决定三处入口各自的默认值与串行化标记怎么传。
+3. `teamlead failures` 聚合视图：等 1.0 之后、`failure_kind` 解冻时一起做。
+
 ## 第 8 轮
 
 ### A. MCP 文本把对象型错误渲染成 `[object Object]`
@@ -32,7 +77,7 @@
   - `lib/mcp-server.js` 的 `renderRunText` 原先只拼 id/状态/目标/子任务/原因/合并报告；`describeWorkspace` 对非对象或没有 workspace 的 run 返回 `[]`，所以插入点不需要额外判空。
   - 覆盖测试：`test/mcp-server.test.mjs` 新增 `renderRunText carries the workspace section a refused merge needs`，夹具沿用 `test/teamlead-bin.test.mjs` 的 status 用例（merge 换成 `blocked-credentials` / `.env` / `superagent/run-w1`），断言 `workspace: [1] 拒绝合并`、`.env`、分支名与 `git -C "/repo" merge --no-ff superagent/run-w1`、段落在 `--- 合并报告 ---` 之前，以及 `summarizeRun(run)` 仍无 `workspace` 键；`renderRunText tells a caller how to keep waiting for an active run` 补一条 `assert.doesNotMatch(text, /workspace:/u)`。
 - **执行**：已执行。分支 `fix/mcp-workspace-section`，基线 `main` @ `f6f8b36`，功能与测试提交 `ea25ddf`（`lib/mcp-server.js` +2、`test/mcp-server.test.mjs` +41），本文件归档为第二个提交。验证：`node --test test/mcp-server.test.mjs` 21 通过（原 20 + 新 1）；`npm run check` 1730 通过，`check-pack` 127 个文件、93 个可达；把 `lib/mcp-server.js` 改动 stash 掉后新用例 1 个失败，排除空测试。已知代价（不是缺陷）：每次 git 隔离 run 的状态文本多 2 行固定说明，加上每个 merge 一行。
-- **产物**：环境没有 GitHub 写凭证，未推送、未开 PR。可 apply 的补丁与 PR 草稿在 `qa/mcp-workspace-section.patch` 与 `qa/mcp-workspace-section-pr.md`（`qa/` 被忽略，不进仓库）。
+- **产物**：PR [#52](https://github.com/LittleChenLiya/teamlead/pull/52)，已合并到 `main`，合并提交 `a4c4c23`。当轮环境没有写凭证，`qa/mcp-workspace-section.patch` 与 `qa/mcp-workspace-section-pr.md` 是那时的补丁与草稿备份，合并后已失效、不再需要。
 
 ### C. MCP 结构化输出也带 workspace
 

@@ -320,6 +320,55 @@ test('dependency cycles and missing dependencies block execution ordering', () =
   assert.deepEqual(missingPreview.dag.executionOrder, [])
 })
 
+test('plan shape reports rounds and width from DAG levels', () => {
+  const chain = createPlanPreview(fixture())
+  assert.deepEqual(chain.schedule, { rounds: 3, width: 1 })
+
+  const fanOut = fixture()
+  delete fanOut.plan.subtasks[1].dependsOn
+  delete fanOut.plan.subtasks[2].dependsOn
+  const flat = createPlanPreview(fanOut)
+  assert.equal(flat.dag.acyclic, true)
+  assert.deepEqual(flat.schedule, { rounds: 1, width: 3 })
+
+  const candidate = createCandidatePlanPreview(candidateFixture())
+  assert.deepEqual(candidate.schedule, { rounds: 2, width: 1 })
+})
+
+test('a plan without dependency levels reports no shape instead of a negative round count', () => {
+  const cyclic = fixture()
+  cyclic.plan.subtasks[0].dependsOn = ['review']
+  const cyclePreview = createPlanPreview(cyclic)
+  assert.equal(cyclePreview.dag.acyclic, false)
+  assert.deepEqual(cyclePreview.dag.levels, [])
+  assert.equal(cyclePreview.schedule, null)
+  assert.equal(cyclePreview.status, 'blocked')
+  assert.ok(hasIssue(cyclePreview, 'dependency_cycle'))
+  assert.deepEqual(cyclePreview.dag.executionOrder, [])
+
+  const empty = createPlanPreview({ goal: 'x', plan: [], workspace: null })
+  assert.deepEqual(empty.dag.levels, [])
+  assert.equal(empty.schedule, null)
+})
+
+test('the derived plan shape stays outside the approved projection', () => {
+  const preview = createPlanPreview(fixture())
+  assert.equal(Object.hasOwn(preview, 'schedule'), true)
+
+  // Rewriting the shape must not trip PLAN_TAMPERED: approval only compares the
+  // projection fields, so 1.0.1 approvals without a shape stay valid.
+  const rewritten = structuredClone(preview)
+  rewritten.schedule = { rounds: 99, width: 99 }
+  const spec = approvePlan(rewritten, { planDigest: preview.planDigest })
+  assert.equal(spec.planDigest, preview.planDigest)
+
+  const legacy = structuredClone(preview)
+  delete legacy.schedule
+  const legacySpec = approvePlan(legacy, { planDigest: preview.planDigest })
+  assert.equal(legacySpec.planDigest, preview.planDigest)
+  assert.deepEqual(legacySpec.dag.executionOrder, ['research', 'draft', 'review'])
+})
+
 test('workspace escapes, denied paths, and paths outside policy roots all block', () => {
   const cases = [
     { operation: { type: 'fs.read', path: '../outside.txt' }, policy: {}, reason: 'outside_workspace' },
