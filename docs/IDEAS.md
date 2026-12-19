@@ -11,6 +11,23 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 创意轮次第 11 轮
+
+本轮只执行红队放行的候选 3（interrupted 的归因），范围已收窄；同批另外两条缺陷未修，列在文末候选里。
+
+### A. interrupted run 在 CLI 里被说成「失败归因：unknown」
+
+- **创意**：host 进程消失后，run 的 status 是 `interrupted`，DSH 侧写的是「Not a failure … waiting to be resumed」，CLI 却打印「失败归因：unknown（未分类：证据不足，不猜）」。同一条 run 两个入口自相矛盾，用户会把「等 resume」读成「不知道哪里坏了」。
+- **判决**：通过，收窄执行。根因是 `lib/orchestrator.js` 的 `classifyRunFailure` 把 `interrupted` 放进归因白名单，`reclaim()` 只改 `status`/`error`/`reclaimed`、不写 `stopReason`/`settlement`，函数最终落到 `verdict('unknown')`，`failureKindLine` 对非空 kind 无条件打印。红队限定在数据层改：`status === 'interrupted'` 且没有任何证据时，最终兜底分支返回 `kind: null`，`failureKindLine` 原样跳过；不改展示层字符串、状态集合、退出码、`--json` 结构、报告与 MCP/DSH 文案，不新增「被中断，可继续」之类文案。
+- **证据**：修复前 `teamlead status` 对一条 `interrupted`、`error` 为 `host process stopped while the run was active`、无失败子任务的记录输出三行，第三行是「失败归因：unknown（未分类：证据不足，不猜）」；`lib/index.js` 约 1228 行对同一状态只写 `note:`。归因优先级 planning > environment > budget > delivery > tool > unknown 的各分支本轮一行未改。
+- **执行**：已执行，3 个文件、+84 行。`lib/orchestrator.js` 在最终 unknown 分支前加一处 `status === 'interrupted'` 判断并补 JSDoc 说明；`test/orchestrator.test.mjs` 新增表驱动用例 7 行（无证据 → `kind: null`；deadline 证据 → 仍 `unknown` 且保留 evidence；失败子任务 → 仍 `tool`；invalid plan / capability 阻断 / budgetStop / unverified → planning / environment / budget / delivery）；`test/teamlead-bin.test.mjs` 新增一条 bin 层用例（写入 run 记录后 `status` 退出码 1、`原因：` 行仍在、不含「失败归因」、run 文件字节不变、`--json` 仍是 `interrupted` 且无新增键）。反证：两条新用例先在未修基线跑红，报错分别是 `'unknown' !== null` 与输出里确实带「失败归因：unknown」那一行。验证：`node --test test/orchestrator.test.mjs` 174 通过，`node --test test/teamlead-bin.test.mjs` 43 通过（连跑两次），`npm run check` 1753 通过、0 失败，`check-pack: ok — 127 file(s)`。功能与测试提交 `ecfe730`，基线 `main` @ `d10b60d`，本文件归档为第二个提交。
+- **产物**：PR [#58](https://github.com/LittleChenLiya/teamlead/pull/58)，未合并，等红队对抗审查与测试工程师验证。
+
+### 下一轮候选（均未修）
+
+1. **stale settlement：resume 继承上一轮的误归因**。`settle` 把归因输入写进 `run.settlement`，`resume` 不清它；续跑如果再次中断在写 settlement 之前，读到的仍是上一轮的 `abortCause`/`downgrade`，可能把这一轮说成上一轮的原因。要修先定「settlement 的归属轮次」怎么记（轮次号还是 `resumedAt` 之后重写），本次不动。
+2. **cancelled 子任务归因：board 取消的子任务在 interrupted run 里被算成 `tool`**。`classifyRunFailure` 的 tool 分支收所有 `unfinished` 里带 `stopReason`/`error` 的子任务，哪条是被用户从看板取消的没有区分；只看 `stopReason === 'cancelled'` 会与真实 worker 失败混在一起。要修先定取消是否算「归因」，本次不动。
+
 ## 创意轮次第 10 轮（A/B/C，待办与执行）
 
 这一节是创意评审，和下面「第 10 轮」的缺陷巡检（D1–D5，PR #53）不是同一件事：两者编号撞车，以「创意轮次」四字区分。本轮 3 个创意，红队三档判决，只执行了 C。

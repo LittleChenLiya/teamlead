@@ -932,6 +932,42 @@ test('a terminal run prints one failure-attribution line and keeps its exit code
   assert.doesNotMatch(finished.stdout, /失败归因/u)
 })
 
+test('status gives an interrupted run no failure attribution when nothing failed', async t => {
+  const { stateDir } = await tempDirs(t)
+  const runs = path.join(stateDir, 'runs')
+  await mkdir(runs, { recursive: true })
+  // The record a host process leaves when it disappears: `interrupted`, an
+  // error explaining the disappearance, and no failing subtask behind it.
+  const id = 'run-interrupted-quiet'
+  const file = path.join(runs, `${id}.json`)
+  await writeFile(file, `${JSON.stringify({
+    id,
+    status: 'interrupted',
+    goal: '写一份说明',
+    error: 'host process stopped while the run was active',
+    createdAt: '2026-12-19T00:00:00.000Z',
+    finishedAt: '2026-12-19T00:10:00.000Z',
+    subtasks: [{ key: 'w1', index: 1, title: '写说明', status: 'pending' }],
+    reclaimed: { at: '2026-12-19T00:10:00.000Z', basis: 'heartbeat stale' },
+    counters: { spawns: 0 },
+  }, null, 2)}\n`, 'utf8')
+  const before = await readFile(file, 'utf8')
+
+  const shown = await startBin('teamlead.js', ['status', id, '--state-dir', stateDir, '--wait', '0']).done
+  // Interrupted is still a non-zero exit and still explains itself; only the
+  // attribution line is gone, because nothing was blamed.
+  assert.equal(shown.code, 1, shown.stderr)
+  assert.match(shown.stdout, /原因：host process stopped while the run was active/u)
+  assert.doesNotMatch(shown.stdout, /失败归因/u)
+  assert.equal(await readFile(file, 'utf8'), before, 'status must not rewrite the run file')
+
+  const listed = await startBin('teamlead.js', ['status', id, '--state-dir', stateDir, '--wait', '0', '--json']).done
+  const run = JSON.parse(listed.stdout)
+  assert.equal(run.status, 'interrupted')
+  assert.equal(run.settlement, undefined)
+  assert.equal(run.failureKind, undefined)
+})
+
 test('status --wait 0 reports a terminal run instead of calling it running', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const shared = ['--agent-command', agentCommand, '--state-dir', stateDir, '--cwd', workspace, '--no-preflight']
