@@ -1048,6 +1048,45 @@ test('status prints the conflict files, both branches and the resolving command,
   assert.equal(result.stdout.split(reason).length - 1, 1, `the error must be printed once:\n${result.stdout}`)
 })
 
+test('status says a completed run still holds an answer resume has to apply', async t => {
+  const { stateDir } = await tempDirs(t)
+  const runs = path.join(stateDir, 'runs')
+  await mkdir(runs, { recursive: true })
+  const write = async (name, extra) => {
+    const id = `20261218T040404-${name}`
+    await writeFile(path.join(runs, `${id}.json`), JSON.stringify({
+      id,
+      status: 'completed',
+      goal: '按答复重新汇总',
+      createdAt: '2026-12-18T04:04:04.000Z',
+      finishedAt: '2026-12-18T04:05:04.000Z',
+      subtasks: [{ index: 1, title: '写说明', status: 'completed', result: 'ok' }],
+      ...extra,
+    }), 'utf8')
+    return id
+  }
+  const status = id => startBin('teamlead.js', ['status', id, '--state-dir', stateDir]).done
+
+  // 没有未应用答复时，输出保持原样：一行摘要，没有多余提示。
+  const clean = await write('clean', {})
+  const cleanOut = await status(clean)
+  assert.equal(cleanOut.code, 0, cleanOut.stderr)
+  assert.equal(cleanOut.stdout, `${clean}  completed  1/1 子任务完成\n`)
+  const applied = await write('applied', {
+    followups: [{ kind: 'answer', attentionId: 'q1', appliedAt: '2026-12-18T04:06:04.000Z' }],
+  })
+  assert.equal((await status(applied)).stdout, `${applied}  completed  1/1 子任务完成\n`)
+
+  // answer 已落盘、重启失败，appliedAt 仍是空的：done 的记录要自己说出来。
+  const pending = await write('pending', {
+    followups: [{ kind: 'answer', attentionId: 'q1', text: '选 B', appliedAt: null }],
+  })
+  const pendingOut = await status(pending)
+  assert.equal(pendingOut.code, 0, pendingOut.stderr)
+  assert.match(pendingOut.stdout, /有一个答复还没用上，下次 resume 会重新汇总（可能产生调用）。/u)
+  assert.match(pendingOut.stdout, /1\/1 子任务完成/u)
+})
+
 test('high budget flags are wired into the run limits', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const { done } = startBin('teamlead.js', [
