@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { AGENT_PRESETS, parseEnvAssignments, resolveAgentPreset } from '../lib/agent-cli.js'
 import { classifyError, corruptStateError, errorText, unknownRunError } from '../lib/errors.js'
 import { resolveConfig } from '../lib/index.js'
-import { failureKindLine } from '../lib/orchestrator.js'
+import { failureKindLine, hasUnappliedAnswer } from '../lib/orchestrator.js'
 import { createStore, TERMINAL_STATUSES } from '../lib/store.js'
 import { hasCustomAgentCommand, preflightWorker } from '../lib/worker-preflight.js'
 // Kept as bin exports for the existing entry-point tests and scripters.
@@ -665,6 +665,11 @@ async function printRun(runtime, run, options) {
   // 失败归因只由已存字段算出，没有新参数，也不改变退出码与 --json 结构。
   const attribution = failureKindLine(run)
   if (attribution) process.stdout.write(`${attribution}\n`)
+  // A completed run can still be holding an answer whose reopen failed; without
+  // this line the status reads as finished and the answer looks applied.
+  if (run.status === 'completed' && hasUnappliedAnswer(run)) {
+    process.stdout.write('有一个答复还没用上，下次 resume 会重新汇总（可能产生调用）。\n')
+  }
   // Same section `superagent_status` prints, from the same function, so the
   // conflict files, both branches and the command that resolves them survive in
   // the CLI instead of collapsing into "check the workspace".

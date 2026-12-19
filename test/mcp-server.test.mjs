@@ -438,3 +438,40 @@ test('renderRunText carries the workspace section a refused merge needs', () => 
   // The structured result stays as it was; the section is text only.
   assert.equal(Object.hasOwn(summarizeRun(run), 'workspace'), false)
 })
+
+test('renderRunText warns that a completed run still has an unapplied answer', () => {
+  const base = {
+    id: 'run-10',
+    status: 'completed',
+    goal: '按答复重新汇总',
+    subtasks: [{ index: 1, title: '写说明', status: 'completed', result: 'ok' }],
+  }
+  // No followup means the text keeps its current shape.
+  const clean = renderRunText(base, '合并报告正文')
+  assert.doesNotMatch(clean, /还没用上/u)
+  // An answer whose reopen failed leaves `appliedAt` empty on a `completed` run.
+  const pending = { ...base, followups: [{ kind: 'answer', attentionId: 'q1', text: '选 B', appliedAt: null }] }
+  const text = renderRunText(pending, '合并报告正文')
+  assert.match(text, /有一个答复还没用上，下次 resume 会重新汇总（可能产生调用）。/u)
+  assert.ok(text.indexOf('还没用上') < text.indexOf('--- 合并报告 ---'))
+  // A pending followup on an active run is normal and must not be reported.
+  assert.doesNotMatch(renderRunText({ ...pending, status: 'running' }), /还没用上/u)
+})
+
+test('teamlead_status keeps its structured keys while the text gains the warning', async () => {
+  const runtime = fakeRuntime()
+  const run = {
+    id: 'run-1',
+    status: 'completed',
+    goal: '按答复重新汇总',
+    subtasks: [{ index: 1, title: '写说明', status: 'completed', result: 'ok' }],
+    followups: [{ kind: 'answer', attentionId: 'q1', appliedAt: null }],
+  }
+  runtime.status = async () => run
+  const handlers = createToolHandlers(runtime, { preflight: noPreflight })
+  const response = await handlers.teamlead_status({ runId: 'run-1' })
+  assert.match(response.content[0].text, /还没用上/u)
+  // 结构不变：同一组键、同一份摘要。
+  assert.deepEqual(Object.keys(response.structuredContent), ['run', 'report', 'earlyAnswers'])
+  assert.deepEqual(response.structuredContent.run, summarizeRun(run))
+})

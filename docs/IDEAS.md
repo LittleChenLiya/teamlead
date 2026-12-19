@@ -11,6 +11,32 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 创意轮次第 10 轮（A/B/C，待办与执行）
+
+这一节是创意评审，和下面「第 10 轮」的缺陷巡检（D1–D5，PR #53）不是同一件事：两者编号撞车，以「创意轮次」四字区分。本轮 3 个创意，红队三档判决，只执行了 C。
+
+### A. 计划预览把 `deliverables` 当摆设（判决：阻断）
+
+- **创意**：预览算出的成本和真实运行对不上时，用户会先按错误的数字做决定；把 `deliverables` 接进预览输入，让两边算同一份东西。
+- **判决**：阻断，本轮不做。红队的关键证据是预览的输入里根本不含 `deliverables`，也就是说这不是「顺手补一行」，而是要先改预览的输入形状；它与第 7 轮 B（候选预览复算 `requires`/`deliverables`）同族，属于同一块尚未收口的工作。
+- **执行**：未执行。
+- **产物**：无。
+
+### B. `status` 直出英文 effect 原文（判决：建议不做）
+
+- **创意**：把 `followupEffect` 返回的英文原文直接贴进 CLI，省掉翻译。
+- **判决**：建议不做。`AGENTS.md` 的文案规则要求用户可见文案用通俗中文，英文原文进中文 CLI 违反该规则；现有 `next-resume` 的英文 detail 是历史遗留，不能当成可以继续扩散的先例。
+- **执行**：未执行。
+- **产物**：无。
+
+### C. `completed` 但有答复没用上，状态里说清楚（判决：通过，收窄执行）
+
+- **创意**：run 已经是 `completed`，但 `followups` 里有一个 `kind: 'answer'`、`appliedAt` 为空的答复——`superagent_resume` 会因此重新跑汇总，用户从状态里却看不出「还有活没干完」，会把旧报告当最终结果。
+- **判决**：通过。红队收窄到三处、不加命令与参数：① `followupEffect` 在 `completed` 且存在未应用答复时返回 `next-resume`，不再报 `none`，中文 detail 写明「有一个答复还没用上，下次 resume 会重新汇总（可能产生调用）」；② CLI `status` 与 ③ MCP `teamlead_status` 的文本各加同一句，`--json`、`structuredContent`、`summarizeRun`、`explainStatus` 与退出码都不动。`running` 时不进这个分支（`appliedAt: null` 是常态），`failed`/`interrupted` 也不进（待应用指令同样是常态）。
+- **证据**：修复前 `followupEffect({ status: 'completed', followups: [{ kind: 'answer', appliedAt: null }] })` 落到最后的 `none`，`renderRunText` 与 `printRun` 对这条 run 不作声；`lib/orchestrator.js` 里 `hasUnappliedAnswer` 早已被 `resume` 用来强制重开 `completed` run（第 7027–7032 行），只有状态展示没跟上。
+- **执行**：已执行，改动 7 个文件、+139/−2 行（含本节归档）。`lib/orchestrator.js` 导出 `hasUnappliedAnswer` 并在 `followupEffect` 增 `completed` + 未应用答复分支（+11/−1）；`bin/teamlead.js` 的 `printRun` 与 `lib/mcp-server.js` 的 `renderRunText` 各加一行中文提示（+7/−1、+6）；测试 `test/teamlead-bin.test.mjs`、`test/mcp-server.test.mjs`、`test/dialog.test.mjs`（+91）。`npm run check` 全绿：1751 条测试通过、0 失败，`check-pack: ok — 127 file(s)`。把三个源文件 stash 掉再跑新用例，4 条断言按预期失败，证明用例不是空跑。
+- **产物**：无 PR——本机没有 GitHub 写凭据（`gh` 未登录、`GITHUB_TOKEN`/`GH_TOKEN` 均未设置），改动只提交在本地分支 `trae/agent-5e7e033869748660`，可 apply 的补丁与 PR 草稿放在 `qa/unapplied-answer-visibility.patch`、`qa/unapplied-answer-visibility-pr.md`。
+
 ## 第 10 轮
 
 这一轮是缺陷巡检，不是创意评审：先复现，能复现的才立条。四条进 PR [#53](https://github.com/LittleChenLiya/teamlead/pull/53)，2026-12-19 合并到 `main`，合并提交 `0343dad`，父提交 `ee5b90d` + `322c956`，6 个提交保留。**状态：已合并，待下个版本发布**——`package.json` 仍是 1.0.1，改动记在 `CHANGELOG.md` 的 `Unreleased` 段，没有发版、没有打 tag。

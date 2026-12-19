@@ -513,4 +513,19 @@ test('the effect boundary is derived from the run, not guessed by the caller', (
     followupEffect({ status: 'queued', subtasks: [{ status: 'completed' }] }).boundary,
     'aggregator',
   )
+  // A completed run whose answer never reached a prompt is not `none`: resume
+  // re-runs the aggregation, so the boundary has to say so.
+  const unapplied = followupEffect({
+    status: 'completed',
+    subtasks: [],
+    followups: [{ kind: 'answer', attentionId: 'q1', appliedAt: null }],
+  })
+  assert.equal(unapplied.boundary, 'next-resume')
+  assert.match(unapplied.detail, /有一个答复还没用上/u)
+  // An applied answer leaves the finished run as it was.
+  assert.equal(followupEffect({
+    status: 'completed',
+    subtasks: [],
+    followups: [{ kind: 'answer', attentionId: 'q1', appliedAt: '2026-12-18T04:00:00.000Z' }],
+  }).boundary, 'none')
 })
