@@ -209,6 +209,8 @@ test('one credential list names every private key and store file', () => {
   // so a name missing here is a file one of them would ship.
   for (const name of [
     'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
+    // Prefix semantics: a backup or rename next to a private key is still one.
+    'id_rsa_backup', 'id_ed25519_backup', 'id_rsa-old', 'id_rsa.bak',
     'credentials.json', 'secrets.yaml', 'server.key', '.netrc', '.npmrc',
     'tls/cert.pem', '.env.production',
   ]) {

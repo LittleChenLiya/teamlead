@@ -108,13 +108,15 @@ test('teamlead runs a goal and a second process reads the report back', async t 
 
 test('SIGINT to the CLI process group takes the agent down with it', {
   skip: process.platform === 'win32' ? 'POSIX process groups are what this exercises' : false,
+  timeout: 60_000,
 }, async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const heartbeat = path.join(workspace, 'heartbeat.log')
   const sizeOf = () => readFile(heartbeat).then(buffer => buffer.length, () => 0)
   // Ctrl+C reaches the foreground process group, and the CLI is detached here so
-  // this process can signal exactly that group. The agent is in its own group,
-  // so only the CLI's own SIGINT handling can reach it.
+  // this process can signal exactly that group. The fake agent ignores the
+  // polite signals, so only the CLI can take it down: on a build without the
+  // handler the agent survives the interrupt.
   const child = spawn(process.execPath, [
     path.join(root, 'bin', 'teamlead.js'), 'run', '写一份说明',
     '--agent-command', agentCommand,
@@ -124,7 +126,12 @@ test('SIGINT to the CLI process group takes the agent down with it', {
     '--wait', '300',
   ], {
     cwd: root,
-    env: { ...process.env, FAKE_AGENT_HANG_MS: '30000', FAKE_AGENT_HEARTBEAT_FILE: heartbeat, FAKE_AGENT_IGNORE_TERM: '1' },
+    env: {
+      ...process.env,
+      FAKE_AGENT_HANG_MS: '120000',
+      FAKE_AGENT_HEARTBEAT_FILE: heartbeat,
+      FAKE_AGENT_IGNORE_SIGNALS: '1',
+    },
     detached: true,
     stdio: 'ignore',
   })
@@ -141,8 +148,11 @@ test('SIGINT to the CLI process group takes the agent down with it', {
   }
   assert.ok(await sizeOf() > 0, 'the fake agent never started writing its heartbeat')
 
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })))
   process.kill(-child.pid, 'SIGINT')
-  await new Promise(resolve => child.once('close', resolve))
+  const { code, signal } = await closed
+  assert.equal(code, 130)
+  assert.equal(signal, null)
   await new Promise(resolve => setTimeout(resolve, 300))
   const atInterrupt = await sizeOf()
   await new Promise(resolve => setTimeout(resolve, 500))
@@ -151,10 +161,13 @@ test('SIGINT to the CLI process group takes the agent down with it', {
 
 test('teamlead cancel stops the live run and its worker process tree', {
   skip: process.platform === 'win32' ? 'POSIX process groups are what this exercises' : false,
+  timeout: 60_000,
 }, async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const heartbeat = path.join(workspace, 'heartbeat.log')
   const sizeOf = () => readFile(heartbeat).then(buffer => buffer.length, () => 0)
+  // The agent ignores SIGTERM and would run for two minutes on its own, so the
+  // heartbeat stopping is the cancel's doing, not a natural exit.
   const first = startBin('teamlead.js', [
     'run', '写一份说明',
     '--agent-command', agentCommand,
@@ -163,7 +176,15 @@ test('teamlead cancel stops the live run and its worker process tree', {
     '--no-preflight',
     '--wait', '300',
     '--json',
-  ], { env: { ...process.env, FAKE_AGENT_HANG_MS: '30000', FAKE_AGENT_HEARTBEAT_FILE: heartbeat } })
+  ], {
+    env: {
+      ...process.env,
+      FAKE_AGENT_HANG_MS: '120000',
+      FAKE_AGENT_HEARTBEAT_FILE: heartbeat,
+      FAKE_AGENT_IGNORE_SIGNALS: '1',
+    },
+  })
+  const exited = new Promise(resolve => first.child.once('exit', (code, signal) => resolve({ code, signal })))
   const record = await waitForRunRecord(stateDir)
   const started = Date.now()
   while (await sizeOf() === 0 && Date.now() - started < 30_000) {
@@ -173,12 +194,27 @@ test('teamlead cancel stops the live run and its worker process tree', {
 
   const cancelled = await startBin('teamlead.js', ['cancel', record.id, '--state-dir', stateDir]).done
   assert.equal(cancelled.code, 0, cancelled.stderr)
-  const finished = await first.done
-  assert.equal(finished.code, 130, finished.stderr)
-  await new Promise(resolve => setTimeout(resolve, 300))
-  const atCancel = await sizeOf()
-  await new Promise(resolve => setTimeout(resolve, 500))
-  assert.equal(await sizeOf(), atCancel, 'the agent kept writing after teamlead cancel returned')
+
+  // The run exits 130, and the agent's heartbeat must stop without waiting for
+  // its own two-minute hang to end.
+  const { code } = await exited
+  assert.equal(code, 130)
+  const deadline = Date.now() + 8000
+  let previous = await sizeOf()
+  let stableSince = Date.now()
+  let stopped = false
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const size = await sizeOf()
+    if (size !== previous) {
+      previous = size
+      stableSince = Date.now()
+    } else if (Date.now() - stableSince >= 400) {
+      stopped = true
+      break
+    }
+  }
+  assert.ok(stopped, 'the agent kept writing after teamlead cancel returned')
 })
 
 test('teamlead demo starts the built-in read-only run and links the project', async t => {

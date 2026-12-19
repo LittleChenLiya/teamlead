@@ -932,6 +932,60 @@ test('a worker commit with public keys still merges', async () => {
   }
 })
 
+test('private key backups and renames are kept out like the key itself', async () => {
+  // The original list matched `^id_rsa` by prefix, so `id_rsa_backup` was a
+  // credential; the shared list narrowed that to `id_rsa` and `id_rsa.<suffix>`
+  // and let a copy of the key through. Prefix semantics are back for four keys.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'id_*\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-key-backups', index: 1 })
+    const backups = ['id_rsa_backup', 'id_ed25519_backup', 'id_rsa-old', 'id_rsa.bak']
+    for (const name of backups) {
+      await fsp.writeFile(path.join(work.dir, name), 'PRIVATE\n', 'utf8')
+    }
+
+    const harvested = await manager.harvest({
+      dir: work.dir,
+      branch: work.branch,
+      index: 1,
+      artifacts: backups,
+    })
+    assert.equal(harvested.status, 'no-changes', harvested.detail)
+    assert.match(harvested.detail, /credential file/)
+    assert.equal((await git(work.dir, ['ls-files', '--', ...backups])).trim(), '')
+  } finally {
+    await removeTree(repo)
+  }
+})
+
+test('a worker commit that carries a private key backup blocks the merge', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-key-backup-merge', index: 1 })
+    const backups = ['id_rsa_backup', 'id_ed25519_backup']
+    for (const name of backups) {
+      await fsp.writeFile(path.join(work.dir, name), 'PRIVATE\n', 'utf8')
+    }
+    await fsp.writeFile(path.join(work.dir, 'report.txt'), 'report\n', 'utf8')
+    await git(work.dir, ['add', '-A'])
+    await git(work.dir, ['commit', '-m', 'worker commit'])
+
+    const outcomes = await manager.mergeAll([{
+      index: 1,
+      dir: work.dir,
+      branch: work.branch,
+      artifacts: ['report.txt'],
+    }])
+    assert.equal(outcomes[0].status, 'blocked-credentials', outcomes[0].detail)
+    assert.deepEqual(outcomes[0].files, [...backups].sort())
+    assert.equal((await git(repo, ['ls-files', '--', ...backups, 'report.txt'])).trim(), '')
+  } finally {
+    await removeTree(repo)
+  }
+})
+
 test('a large ignored tree does not overflow the merge guard', async () => {
   // `git status --ignored -uall` printed one line per generated file: 43k long
   // names produced 9,065,400 bytes, past the 8 MiB cap, and every merge became

@@ -4,8 +4,8 @@
 
 ### 修复
 
-- 凭据名单收敛到一处（#53）：`lib/guard.js` 的 `CREDENTIAL_FILES` 同时驱动 worker 守卫、harvest/merge 过滤与 repo-wiki 导出扫描；`id_dsa`、`id_ecdsa`、`id_ed25519`、`credentials.json`、`server.key`、`.netrc` 不再能从 worker 分支被 force-add 或合并。公钥不算凭据，`id_rsa.pub`、`id_dsa.pub`、`id_ecdsa.pub`、`id_ed25519.pub` 与 `.env.example` 等模板共用同一份白名单。
-- POSIX 取消与中断带走整个子进程树（#53）：每个子 agent 自成进程组，取消、deadline 都向整组发信号，SIGTERM 后 2 秒仍未退出则 SIGKILL；父进程被 Ctrl+C/SIGTERM 终止或正常退出时直接强制收组，Windows 改用同步 `taskkill`。以前只杀 `sh`，agent 被 init 收养后继续写 worktree。
+- 凭据名单收敛到一处（#53）：`lib/guard.js` 的 `CREDENTIAL_FILES` 同时驱动 worker 守卫、harvest/merge 过滤与 repo-wiki 导出扫描；`id_dsa`、`id_ecdsa`、`id_ed25519`、`credentials.json`、`server.key`、`.netrc` 不再能从 worker 分支被 force-add 或合并。私钥按前缀判定，`id_rsa_backup`、`id_rsa-old`、`id_rsa.bak` 这类备份同样被拦。公钥不算凭据，`id_rsa.pub`、`id_dsa.pub`、`id_ecdsa.pub`、`id_ed25519.pub` 与 `.env.example` 等模板共用同一份白名单。
+- POSIX 取消与中断带走整个子进程树（#53）：每个子 agent 自成进程组，取消、deadline 都向整组发信号，SIGTERM 后 2 秒仍未退出则 SIGKILL；父进程被 Ctrl+C/SIGTERM 终止时清理后按 130/143 退出，正常退出时直接强制收组；Windows 维持原有的退出钩子加同步 `taskkill`。以前只杀 `sh`，agent 被 init 收养后继续写 worktree。
 - `run` 与 `demo` 的 `--cwd` 必须是已存在的目录（#53）：目录不存在或指向文件时在写任何运行记录之前报错，退出码 2，不再留下一条归因到 planning 的失败记录。
 - CLI 与 MCP 的文本状态不再打印 `[object Object]`（#53）：对象型 error 依次取 `message`、`code`、JSON 文本，再退回 `unknown error`；字符串错误输出不变。
 
