@@ -132,6 +132,24 @@ test('teamlead demo starts the built-in read-only run and links the project', as
   assert.doesNotMatch(again.stdout, /star helps/)
 })
 
+test('run refuses a missing --cwd before it writes a run record', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const missing = path.join(workspace, 'not-here')
+  const result = await startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', missing,
+    '--no-preflight',
+  ]).done
+  // A usage mistake exits 2 like the other argument errors, and the state
+  // directory stays untouched: an unusable run must not leave a failed record
+  // that blames the planner.
+  assert.equal(result.code, 2, result.stderr)
+  assert.match(result.stderr, /工作目录 .* 不存在/u)
+  assert.deepEqual(await readdir(stateDir), [])
+})
+
 test('doctor asks once for a star in a forced tip environment', async t => {
   const { stateDir } = await tempDirs(t)
   const env = { ...process.env, TEAMLEAD_TIPS: '1', TEAMLEAD_LANG: 'en-US' }

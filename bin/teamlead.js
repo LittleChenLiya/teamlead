@@ -7,7 +7,7 @@
  * and run state lives under `~/.teamlead/state` unless you point it elsewhere.
  */
 import { spawnSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { access, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -496,6 +496,16 @@ async function main(argv) {
   }
   if (['status', 'resume', 'report', 'cancel'].includes(options.command) && !options.runId) {
     throw new UsageError(`${options.command} 需要 runId`)
+  }
+  // Before any run record exists: a `--cwd` that is not there used to be
+  // accepted, then the run failed during planning and the user was told the
+  // plan was at fault. `resume` already refuses a vanished directory; `run`
+  // now says the same thing about the same kind of mistake.
+  if (options.command === 'run' && options.cwd) {
+    const runCwd = path.resolve(options.cwd)
+    if (!existsSync(runCwd)) {
+      throw new UsageError(`工作目录 ${runCwd} 不存在。用 teamlead run "<目标>" --cwd <目录> 指定这次的工作目录。`)
+    }
   }
 
   let agentEnv = {}
