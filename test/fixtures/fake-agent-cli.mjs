@@ -6,6 +6,8 @@
  * `claude -p --output-format json` prints. Tests use it so the standalone
  * runtime can be exercised end to end without a model call.
  */
+import { appendFileSync } from 'node:fs'
+
 const chunks = []
 for await (const chunk of process.stdin) chunks.push(chunk)
 const prompt = Buffer.concat(chunks).toString('utf8')
@@ -13,7 +15,24 @@ const prompt = Buffer.concat(chunks).toString('utf8')
 const hangMs = Number(process.env.FAKE_AGENT_HANG_MS
   ?? (process.env.FAKE_AGENT_HANG === '1' ? 60_000 : 0))
 if (Number.isFinite(hangMs) && hangMs > 0) {
+  // A hang that keeps touching a file is how a cancel test tells "the agent
+  // died" from "only the shell around it died": a process adopted by init keeps
+  // writing here long after the shell is gone.
+  const heartbeatFile = process.env.FAKE_AGENT_HEARTBEAT_FILE
+  const beat = () => {
+    if (!heartbeatFile) return
+    try {
+      appendFileSync(heartbeatFile, 'beat\n')
+    } catch {
+      // The test may have removed its directory already.
+    }
+  }
+  beat()
+  const timer = heartbeatFile ? setInterval(beat, 20) : null
   await new Promise(resolve => setTimeout(resolve, hangMs))
+  // A live interval would keep this process alive after the hang and turn a
+  // failed cancel test into a hung suite.
+  if (timer) clearInterval(timer)
 }
 
 if (prompt.includes('连通性与指令格式检查')) {

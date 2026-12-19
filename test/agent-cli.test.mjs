@@ -111,6 +111,51 @@ test('an aborted child stops with the cancelled reason', async () => {
   assert.equal(result.stopReason, 'cancelled')
 })
 
+test('cancelling a shell-wrapped agent stops the agent, not just the shell', {
+  skip: process.platform === 'win32' ? 'the POSIX process group is what this exercises' : false,
+}, async () => {
+  // `--agent-command` always runs through `sh -c`, so the tree is
+  // teamlead → sh → agent. Killing only the shell left the agent adopted by
+  // init, still writing into the worktree; the heartbeat is that write.
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'teamlead-heartbeat-'))
+  const heartbeat = path.join(dir, 'heartbeat.log')
+  const agent = createAgentCli({
+    commandLine: `"${process.execPath}" "${fixture}"`,
+    env: {
+      ...process.env,
+      // Long enough that a survivor is obvious, short enough not to hold the
+      // suite open when the cancel fails.
+      FAKE_AGENT_HANG_MS: '8000',
+      FAKE_AGENT_HEARTBEAT_FILE: heartbeat,
+    },
+    timeoutMs: 60_000,
+  })
+  const controller = new AbortController()
+  try {
+    const handle = await agent.spawnChild({ label: 'w1', prompt: 'x', signal: controller.signal })
+    const beat = () => fsp.readFile(heartbeat, 'utf8').then(text => text.length, () => 0)
+    const started = Date.now()
+    while (await beat() === 0 && Date.now() - started < 5000) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.ok(await beat() > 0, 'the fake agent never started writing its heartbeat')
+
+    controller.abort()
+    // Let the signal land before the baseline, so a beat already in flight is
+    // not counted as survival.
+    await new Promise(resolve => setTimeout(resolve, 200))
+    const sizeAtCancel = await beat()
+    await new Promise(resolve => setTimeout(resolve, 400))
+    assert.equal(await beat(), sizeAtCancel, 'the agent kept writing after the cancel')
+
+    const result = await handle.result
+    assert.equal(result.stopReason, 'cancelled')
+  } finally {
+    controller.abort()
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('a command line the user already runs can be the backend', async () => {
   const agent = createAgentCli({ commandLine: `"${process.execPath}" "${fixture}"` })
   assert.equal(agent.preset.name, 'custom')
