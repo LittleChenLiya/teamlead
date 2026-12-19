@@ -31,7 +31,7 @@
   - 串行工作区：`lib/orchestrator.js` 约 2194 行在 `run.workspace.serial` 时把并发压到 1，`lib/index.js` 约 792 行在 host workspace provider 下把 `maxParallel` 强制为 1。所以文案只能写「至少 N 轮」，写「每轮最多 N 条」会说谎。
   - 覆盖测试：`test/plan-preview.test.mjs` 新增三条——三层链式计划 `{ rounds: 3, width: 1 }`、3 条互不依赖 `{ rounds: 1, width: 3 }`（候选预览 2 层链同样断言）、环状计划与零子任务计划 `schedule` 为 `null` 且 `dependency_cycle` 行为不变；另有「改写或删掉 `schedule` 后 `approvePlan` 仍按原 digest 通过」证明它不在 projection 里。既有 `BASELINE_DIGEST` 字面量断言未改。
 - **执行**：已执行。分支 `feat/plan-shape-preview`，基线 `main` @ `a4c4c23`，功能与测试提交 `3fa2de8`（`lib/plan-preview.js` +9、`lib/client.js` +3、`test/plan-preview.test.mjs` +49），本文件归档为第二个提交。验证：`node --test test/plan-preview.test.mjs` 28 通过（原 25 + 新 3）；`npm run check` 1733 通过，`check-pack` 127 个文件、93 个可达；把 `lib/plan-preview.js` 的改动 stash 掉后新 3 条用例全部失败，排除空测试。UI 用真实组件 + 仓库自带 CSS 渲染后按 1440 / 700 / 375 三档量过：`scrollWidth` 等于视口宽、无横向溢出，那一行文字完整显示。
-- **产物**：环境没有 GitHub 写凭证（`gh` 无 token，`git push` 要求交互式用户名），未推送、未开 PR。可 apply 的补丁与 PR 草稿在 `qa/plan-shape-preview.patch` 与 `qa/plan-shape-preview-pr.md`（`qa/` 被忽略，不进仓库）。
+- **产物**：分支 `feat/plan-shape-preview` 已推送，PR [#54](https://github.com/LittleChenLiya/teamlead/pull/54)，按管理员通道 `gh pr merge --squash --admin` 合并到 `main`；`qa/plan-shape-preview.patch` 与 `qa/plan-shape-preview-pr.md` 只是本地备份，`qa/` 被忽略、不进仓库。
 
 ### C. `teamlead failures`：把失败归因单列成命令
 
@@ -77,7 +77,7 @@
   - `lib/mcp-server.js` 的 `renderRunText` 原先只拼 id/状态/目标/子任务/原因/合并报告；`describeWorkspace` 对非对象或没有 workspace 的 run 返回 `[]`，所以插入点不需要额外判空。
   - 覆盖测试：`test/mcp-server.test.mjs` 新增 `renderRunText carries the workspace section a refused merge needs`，夹具沿用 `test/teamlead-bin.test.mjs` 的 status 用例（merge 换成 `blocked-credentials` / `.env` / `superagent/run-w1`），断言 `workspace: [1] 拒绝合并`、`.env`、分支名与 `git -C "/repo" merge --no-ff superagent/run-w1`、段落在 `--- 合并报告 ---` 之前，以及 `summarizeRun(run)` 仍无 `workspace` 键；`renderRunText tells a caller how to keep waiting for an active run` 补一条 `assert.doesNotMatch(text, /workspace:/u)`。
 - **执行**：已执行。分支 `fix/mcp-workspace-section`，基线 `main` @ `f6f8b36`，功能与测试提交 `ea25ddf`（`lib/mcp-server.js` +2、`test/mcp-server.test.mjs` +41），本文件归档为第二个提交。验证：`node --test test/mcp-server.test.mjs` 21 通过（原 20 + 新 1）；`npm run check` 1730 通过，`check-pack` 127 个文件、93 个可达；把 `lib/mcp-server.js` 改动 stash 掉后新用例 1 个失败，排除空测试。已知代价（不是缺陷）：每次 git 隔离 run 的状态文本多 2 行固定说明，加上每个 merge 一行。
-- **产物**：环境没有 GitHub 写凭证，未推送、未开 PR。可 apply 的补丁与 PR 草稿在 `qa/mcp-workspace-section.patch` 与 `qa/mcp-workspace-section-pr.md`（`qa/` 被忽略，不进仓库）。
+- **产物**：PR [#52](https://github.com/LittleChenLiya/teamlead/pull/52)，已合并到 `main`，合并提交 `a4c4c23`。当轮环境没有写凭证，`qa/mcp-workspace-section.patch` 与 `qa/mcp-workspace-section-pr.md` 是那时的补丁与草稿备份，合并后已失效、不再需要。
 
 ### C. MCP 结构化输出也带 workspace
 
