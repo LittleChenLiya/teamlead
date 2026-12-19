@@ -5,7 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { apply } from '../lib/index.js'
-import { createGuard, isCredentialBasename } from '../lib/guard.js'
+import { createGuard, isCredentialBasename, isPublicCredentialName } from '../lib/guard.js'
 import { approvePlan, createCandidatePlanPreview } from '../lib/plan-preview.js'
 import { cleanRunWorkspaces } from './helpers/worktree-runs.mjs'
 
@@ -214,8 +214,22 @@ test('one credential list names every private key and store file', () => {
   ]) {
     assert.equal(isCredentialBasename(name), true, name)
   }
-  for (const name of ['src/index.js', 'README.md', 'credentials.md', 'notes.txt', '']) {
+  // A public key is not a credential; matching `id_*` by prefix made
+  // `id_ed25519.pub` blocked while `id_rsa.pub` stayed a template.
+  for (const name of [
+    'id_rsa.pub', 'id_dsa.pub', 'id_ecdsa.pub', 'id_ed25519.pub',
+    'src/index.js', 'README.md', 'credentials.md', 'notes.txt', '',
+  ]) {
     assert.equal(isCredentialBasename(name), false, name)
+  }
+  for (const name of [
+    'id_rsa.pub', 'id_dsa.pub', 'id_ecdsa.pub', 'id_ed25519.pub',
+    '.env.example', '.env.development.example', '.env.sample', '.env.template',
+  ]) {
+    assert.equal(isPublicCredentialName(name), true, name)
+  }
+  for (const name of ['id_ed25519', '.env.production', '.env.example.local', 'notes.txt']) {
+    assert.equal(isPublicCredentialName(name), false, name)
   }
 })
 

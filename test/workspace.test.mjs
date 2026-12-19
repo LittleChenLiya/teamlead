@@ -878,6 +878,60 @@ test('a worker commit that carries id_ed25519 blocks the merge like id_rsa', asy
   }
 })
 
+test('public keys are committed for every key type while private keys stay out', async () => {
+  // `id_ed25519.pub` was refused while `id_rsa.pub` was allowed: one prefix
+  // matched every `id_*` name, the other allowlisted a single public key.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'id_*\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-public-keys', index: 1 })
+    const publicKeys = ['id_rsa.pub', 'id_dsa.pub', 'id_ecdsa.pub', 'id_ed25519.pub']
+    const privateKeys = ['id_rsa', 'id_ed25519']
+    for (const name of [...publicKeys, ...privateKeys]) {
+      await fsp.writeFile(path.join(work.dir, name), 'key material\n', 'utf8')
+    }
+
+    const harvested = await manager.harvest({
+      dir: work.dir,
+      branch: work.branch,
+      index: 1,
+      artifacts: [...publicKeys, ...privateKeys],
+    })
+    assert.equal(harvested.status, 'committed', harvested.detail)
+    const committed = (await git(work.dir, ['ls-files'])).trim().split('\n').sort()
+    assert.deepEqual(committed, ['.gitignore', ...publicKeys, 'notes.txt'].sort())
+  } finally {
+    await removeTree(repo)
+  }
+})
+
+test('a worker commit with public keys still merges', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-public-keys-merge', index: 1 })
+    const publicKeys = ['id_rsa.pub', 'id_dsa.pub', 'id_ecdsa.pub', 'id_ed25519.pub']
+    for (const name of publicKeys) {
+      await fsp.writeFile(path.join(work.dir, name), 'key material\n', 'utf8')
+    }
+    await fsp.writeFile(path.join(work.dir, 'report.txt'), 'report\n', 'utf8')
+    await git(work.dir, ['add', '-A'])
+    await git(work.dir, ['commit', '-m', 'worker commit'])
+
+    const outcomes = await manager.mergeAll([{
+      index: 1,
+      dir: work.dir,
+      branch: work.branch,
+      artifacts: ['report.txt'],
+    }])
+    assert.equal(outcomes[0].status, 'merged', outcomes[0].detail)
+    assert.equal((await git(repo, ['ls-files', '--', ...publicKeys])).trim().split('\n').sort().join(','),
+      [...publicKeys].sort().join(','))
+  } finally {
+    await removeTree(repo)
+  }
+})
+
 test('a large ignored tree does not overflow the merge guard', async () => {
   // `git status --ignored -uall` printed one line per generated file: 43k long
   // names produced 9,065,400 bytes, past the 8 MiB cap, and every merge became

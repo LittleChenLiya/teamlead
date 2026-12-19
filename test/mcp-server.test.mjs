@@ -388,6 +388,18 @@ test('renderRunText shows an object error message instead of [object Object]', (
   // A string error is already the message; its rendering must not change.
   const plain = renderRunText({ id: 'run-string-error', status: 'failed', goal: 'x', error: '字符串原因', subtasks: [] })
   assert.match(plain, /原因：字符串原因/u)
+
+  // An object without a message still has to read as something.
+  const coded = renderRunText({
+    id: 'run-coded-error',
+    status: 'failed',
+    goal: 'x',
+    error: { code: 'E2' },
+    subtasks: [{ index: 1, title: '写说明', status: 'failed', error: { retryable: false } }],
+  })
+  assert.doesNotMatch(coded, /\[object Object\]/u)
+  assert.match(coded, /原因：E2/u)
+  assert.match(coded, /（\{"retryable":false\}）/u)
 })
 
 test('renderRunText carries the workspace section a refused merge needs', () => {

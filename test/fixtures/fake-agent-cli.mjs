@@ -19,6 +19,9 @@ if (Number.isFinite(hangMs) && hangMs > 0) {
   // died" from "only the shell around it died": a process adopted by init keeps
   // writing here long after the shell is gone.
   const heartbeatFile = process.env.FAKE_AGENT_HEARTBEAT_FILE
+  // A real agent CLI can install its own SIGTERM handler; the cancel path has
+  // to escalate instead of assuming a polite signal ends it.
+  if (process.env.FAKE_AGENT_IGNORE_TERM === '1') process.on('SIGTERM', () => {})
   const beat = () => {
     if (!heartbeatFile) return
     try {

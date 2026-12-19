@@ -7,13 +7,13 @@
  * and run state lives under `~/.teamlead/state` unless you point it elsewhere.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { access, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { AGENT_PRESETS, parseEnvAssignments, resolveAgentPreset } from '../lib/agent-cli.js'
-import { classifyError, corruptStateError, unknownRunError } from '../lib/errors.js'
+import { classifyError, corruptStateError, errorText, unknownRunError } from '../lib/errors.js'
 import { resolveConfig } from '../lib/index.js'
 import { failureKindLine } from '../lib/orchestrator.js'
 import { createStore, TERMINAL_STATUSES } from '../lib/store.js'
@@ -390,7 +390,7 @@ function statusLine(run, { includeError = true } = {}) {
     const done = subtasks.filter(item => item.status === 'completed' || item.status === 'verified').length
     parts.push(`${done}/${subtasks.length} 子任务完成`)
   }
-  if (includeError && run.error) parts.push(run.error)
+  if (includeError && run.error) parts.push(errorText(run.error))
   return parts.join('  ')
 }
 
@@ -497,14 +497,16 @@ async function main(argv) {
   if (['status', 'resume', 'report', 'cancel'].includes(options.command) && !options.runId) {
     throw new UsageError(`${options.command} 需要 runId`)
   }
-  // Before any run record exists: a `--cwd` that is not there used to be
-  // accepted, then the run failed during planning and the user was told the
-  // plan was at fault. `resume` already refuses a vanished directory; `run`
-  // now says the same thing about the same kind of mistake.
-  if (options.command === 'run' && options.cwd) {
+  // Before any run record exists: a `--cwd` that is missing or is a file used
+  // to be accepted, then the run failed during planning and the user was told
+  // the plan was at fault. `resume` already refuses a vanished directory; both
+  // commands that create a run now say the same thing about the same mistake.
+  if (['run', 'demo'].includes(options.command) && options.cwd) {
     const runCwd = path.resolve(options.cwd)
-    if (!existsSync(runCwd)) {
-      throw new UsageError(`工作目录 ${runCwd} 不存在。用 teamlead run "<目标>" --cwd <目录> 指定这次的工作目录。`)
+    const directory = statSync(runCwd, { throwIfNoEntry: false })?.isDirectory() ?? false
+    if (!directory) {
+      const reason = existsSync(runCwd) ? `${runCwd} 不是目录` : `工作目录 ${runCwd} 不存在`
+      throw new UsageError(`${reason}。用 teamlead ${options.command} --cwd <目录> 指定这次的工作目录。`)
     }
   }
 
@@ -659,7 +661,7 @@ async function printRun(runtime, run, options) {
   // The error is printed once, as its own line: the summary line keeps to the
   // id, status and progress so a long failure reason does not repeat.
   process.stdout.write(`${statusLine(run, { includeError: false })}\n`)
-  if (run.error) process.stdout.write(`原因：${run.error}\n`)
+  if (run.error) process.stdout.write(`原因：${errorText(run.error)}\n`)
   // 失败归因只由已存字段算出，没有新参数，也不改变退出码与 --json 结构。
   const attribution = failureKindLine(run)
   if (attribution) process.stdout.write(`${attribution}\n`)
