@@ -16,7 +16,7 @@
 
 桌面应用的「添加插件」对话框接受三种输入，任选一种：
 
-1. **包名**：`@xiangyixie/teamlead@1.0.1`
+1. **包名**：`@xiangyixie/teamlead@1.0.2`
 2. **GitHub 仓库**：`https://github.com/LittleChenLiya/teamlead`
 3. **本地目录**：`file:` 加上插件目录的绝对路径
 

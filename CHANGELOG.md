@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.2 — 2026-12-19
 
 ### 修复
 
@@ -8,6 +8,17 @@
 - POSIX 取消与中断带走整个子进程树（#53）：每个子 agent 自成进程组，取消、deadline 都向整组发信号，SIGTERM 后 2 秒仍未退出则 SIGKILL；父进程被 Ctrl+C/SIGTERM 终止时清理后按 130/143 退出，正常退出时直接强制收组；Windows 维持原有的退出钩子加同步 `taskkill`。以前只杀 `sh`，agent 被 init 收养后继续写 worktree。
 - `run` 与 `demo` 的 `--cwd` 必须是已存在的目录（#53）：目录不存在或指向文件时在写任何运行记录之前报错，退出码 2，不再留下一条归因到 planning 的失败记录。
 - CLI 与 MCP 的文本状态不再打印 `[object Object]`（#53）：对象型 error 依次取 `message`、`code`、JSON 文本，再退回 `unknown error`；字符串错误输出不变。
+- `status` 默认只看一次，并打印工作区冲突与收尾命令（#48）：不带 `--wait` 时不再继承 3600 秒等待（`run`/`resume` 仍是 3600，`--wait 0` 语义不变）；冲突文件、双方分支与 `git -C … merge` 收尾命令复用 `describeWorkspace`，与 `superagent_status` 同源；摘要行不再重复打印 error。
+- 每种错误形态只给该形态真实存在的下一步（#49）：CLI `resume` 撞上别的进程仍在跑的 run，standalone MCP 的未知 run、占用与损坏状态文件，都改成该形态真实存在的 `teamlead list`/`status`/`cancel`/`resume`，不再引用 DSH 工具名；占用判定复用 `classifyError`，三种写法不再各写一套正则；短 run id 不再打印成 `<runId>`。
+- MCP 文本状态补上工作区段（#52）：被拒绝合并的分支、冲突文件、保留的 worktree 与手工收尾命令以前只有 CLI 与插件看得到，`teamlead_status`/`teamlead_report` 现在与它们同源输出这一段。
+- `completed` 的 run 还压着没用上的答复时，状态指向下次 `resume`（#55）：`followupEffect` 对这类 run 返回 `next-resume`（以前报 `none`），CLI `status` 与 MCP 文本各多一句「有一个答复还没用上，下次 resume 会重新汇总（可能产生调用）」；`--json`、`structuredContent` 与退出码不变。
+
+### 新增
+
+- 终态 run 的失败归因（#47）：`settle` 把结论写进 `run.settlement`，`classifyRunFailure` 按固定优先级 planning > environment > budget > delivery > tool > unknown 给出归因，`status` 在「原因」后多打一行 `失败归因：…`；`completed`/`cancelled` 不出标签，没有 `settlement` 的旧 run 标「未分类（旧运行）」且不回填。
+- 批准页显示计划形状（#54）：preview 顶层新增派生字段 `schedule = { rounds, width }`，界面多一行「计划分 N 层（至少 N 轮），最宽一层 M 条」；它不进 `previewProjection`，1.0.1 下已批准的旧审批不会因此变成 `PLAN_TAMPERED`。
+
+验证：1751 项测试全过，`npm run check`（测试 + 打包白名单检查）与 `node scripts/check-release.mjs`（三处版本字段一致）通过。
 
 ## 1.0.1 — 2026-12-17
 
