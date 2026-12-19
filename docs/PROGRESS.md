@@ -4,6 +4,71 @@ Working notes for the road to a publishable release. The checklist in
 [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md) tracks gates; this file tracks
 what was done, the evidence, and what is deliberately left.
 
+## 2026-12-19 — defect hunt D1–D4: credential names, POSIX cancel, `--cwd`, MCP error text
+
+A defect-hunt pass on `main` reproduced four defects and one process item. The
+four landed as PR #53 and were merged as `0343dad` (parents `ee5b90d` +
+`322c956`, all 6 commits kept). **Merged, not released:** `package.json` stays
+1.0.1, the user-visible changes sit in `CHANGELOG.md` under `Unreleased`, and
+nothing was tagged or published from this round.
+
+- **D1 three credential-name lists had drifted (high, security).**
+  `lib/guard.js` treated `id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519` as private
+  keys, `lib/workspace.js` only knew `/^id_rsa/`, and `lib/repo-wiki.js` had a
+  third list. A worker branch holding `id_ed25519` (the `ssh-keygen` default)
+  was force-added by `harvest`, merged into the main checkout, and became a
+  permanent git object. `CREDENTIAL_FILES` + `isCredentialBasename` in
+  `lib/guard.js` is now the single source; the harvest filter, the merge guard
+  and the wiki scan all call it, and `PUBLIC_CREDENTIAL_NAMES` keeps `.pub` keys
+  and `.env` templates committable. Prefix semantics still refuse backups
+  (`id_rsa_backup`, `id_ed25519.bak`).
+- **D2 POSIX cancel killed only the shell (medium-high).** `--agent-command`
+  runs with `shell: true`, so the tree is teamlead → `sh -c` → agent, and
+  `killTree` sent SIGTERM to the direct child only; the agent was adopted by
+  init and kept writing into the worktree after the run said `cancelled`.
+  Children are now their own process group on POSIX, the whole group gets
+  SIGTERM and then SIGKILL after 2s, terminal signals (SIGINT/SIGTERM/SIGHUP)
+  take the group with them, and the group id is checked against a reused pid
+  first. Windows still uses `taskkill /T`.
+- **D3 `run --cwd` was never validated (medium).** `resume` already refused a
+  missing recorded directory (`run-cwd-missing`); `run` passed the flag
+  straight through, wrote a `failed` record, spent two doomed planner attempts
+  and blamed `planning`. `run` and `demo` now `statSync` the directory before
+  any run record exists and exit 2.
+- **D4 MCP text printed `[object Object]` (low-medium).** `renderRunText`
+  interpolated `run.error` and subtask errors directly. `errorText` in
+  `lib/errors.js` now takes `message`, then `code`, then JSON text, then
+  `unknown error`; the CLI's status lines reuse it. `structuredContent` keeps
+  the raw object.
+- **Red team.** Three review rounds; the `b0c3db4` pass widened D2 to terminal
+  signals, moved the two credential allowlists into `guard.js`, extended D3 to
+  `--cwd <file>` and `demo`, and moved `errorText` from the MCP module into
+  `lib/errors.js` so the CLI shares it.
+- **Regression on the merge commit.** The five reproductions that opened the
+  round were rerun unchanged on `0343dad` (`test/defect-hunt-2026-12-19.test.mjs`,
+  local to the verification branch and not part of the merge): `id_ed25519` is
+  refused by `mergeAll` and by `harvest`, a cancelled shell-wrapped agent stops
+  writing, a missing `--cwd` exits 2 with no run record left behind, and
+  `renderRunText` keeps an object error readable. 5/5 pass. The same behaviours
+  are re-checked on `0343dad` for `id_dsa`/`id_ecdsa`/`id_ed25519`/
+  `credentials.json`/`secrets.yaml`/`server.key`/`.netrc`/`.env.local` (blocked
+  at both entry points) and for `id_ed25519.pub`/`.env.example`/plain files
+  (still force-added and merged), so the tightening did not over-block.
+- **Evidence.** `npm run check` on `0343dad`: 1753 tests, 0 failures (1748 from
+  the repository plus the 5 patrol reproductions), `check-pack: ok — 127
+  file(s) in the tarball; all 93 file(s) reachable from the entry points are
+  shipped`. CI run #284 on `0343dad`, workflow `test`, 4/4 matrix jobs
+  (ubuntu/windows × Node 22/24), 6m16s, success.
+- **Deliberately left.** D5 (`.github/workflows/test.yml` reruns the whole
+  suite once after a failure, so a flake never turns CI red and the flaky case
+  is never named) needs a user decision and was not touched. Non-blocking
+  follow-ups recorded in `docs/IDEAS.md` round 10: the `id_rsabak`/`id_rsakey`
+  prefix boundary, the length and sensitive-field policy of `errorText`'s JSON
+  fallback, the same interpolation in DSH `summarizeError`, `store.js` and
+  `explainStatus`, the narrow pid-reuse window left in `killTree`, the fact
+  that the Windows signal path is still only unit-tested (the D2 cases skip
+  there), and adding SIGHUP to the `Unreleased` CHANGELOG entry.
+
 ## 2026-12-18 — 1.0.1 defects: status waits, wrong next steps, test leftovers
 
 A red-team pass over `release: 1.0.1` (`ffede92`) found three defects. Landed as

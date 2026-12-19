@@ -11,6 +11,60 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 第 10 轮
+
+这一轮是缺陷巡检，不是创意评审：先复现，能复现的才立条。四条进 PR [#53](https://github.com/LittleChenLiya/teamlead/pull/53)，2026-12-19 合并到 `main`，合并提交 `0343dad`，父提交 `ee5b90d` + `322c956`，6 个提交保留。**状态：已合并，待下个版本发布**——`package.json` 仍是 1.0.1，改动记在 `CHANGELOG.md` 的 `Unreleased` 段，没有发版、没有打 tag。
+
+### A. 三份凭据名单已经漂移（D1，高，安全）
+
+- **创意**：worker 分支里的私钥不能被合进主 checkout。同一个仓库里却有三份凭据名单：`lib/guard.js` 把 `id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519` 都当私钥，`lib/workspace.js` 的 `SECRET_BASENAMES` 只认 `id_rsa`，`lib/repo-wiki.js` 是第三份。`ssh-keygen` 的默认名 `id_ed25519` 因此能从两道闸中间穿过去。
+- **判决**：通过，本轮最高优先。红队收窄：名单只留一份，放在 `lib/guard.js`（`CREDENTIAL_FILES` + `isCredentialBasename`），guard 自己的命令 token 表由同一份条目派生；`workspace.js` 与 `repo-wiki.js` 删掉各自的名单。私钥按前缀判定（`id_rsa_backup`、`id_rsa-old`、`id_rsa.bak` 同拦），`.pub` 与 `.env` 模板进共享白名单 `PUBLIC_CREDENTIAL_NAMES`，harvest、merge、wiki 三处行为一致。不放宽任何现有拦截。
+- **证据**：修复前用真实 git 仓库跑了对照——同一次 `harvest` + `mergeAll`，`id_rsa` 返回 `blocked-credentials`，`id_ed25519` 被 force-add 并 `merged`；`test/workspace.test.mjs` 当时只有 `id_rsa` 与 `.env` 的用例。现在 `lib/workspace.js` 的 `isSecretBasename` 直接调 `guard.js` 的判定。
+- **执行**：已执行。PR #53 提交 `475f288`（`lib/guard.js`、`lib/workspace.js`、`lib/repo-wiki.js` 与三个测试文件）。回归覆盖：声明的 `id_ed25519` 不再被 force-add；worker 提交 `id_ed25519` 时 `mergeAll` 返回 `blocked-credentials`；公钥与模板仍可交付。
+- **产物**：PR [#53](https://github.com/LittleChenLiya/teamlead/pull/53)，合并提交 `0343dad`。
+
+### B. POSIX 取消只杀了 shell（D2，中高）
+
+- **创意**：`teamlead cancel` 与 `--deadline` 说停就要停。`--agent-command` 固定 `shell: true`，进程树是 teamlead → `sh -c` → agent；`killTree` 在 POSIX 只对直接子进程发 SIGTERM，agent 被 init 收养后继续往 worktree 写文件、继续烧 token。
+- **判决**：通过。红队加严：POSIX 子进程 `detached: true` 自成进程组，`killTree` 向整组发信号，SIGTERM 2 秒未退补 SIGKILL，先判 `exitCode`/`signalCode` 避开已退出 leader 的组 id 复用窗口；终端 Ctrl+C/SIGTERM/SIGHUP 先把组带走再按 130/143 退出，父进程正常退出时同步收组；Windows 维持 `taskkill /T`。
+- **证据**：修复前用假 agent 每 100ms 写心跳，`cancel` 返回后心跳继续从 21 行涨到 41 行，进程 `ppid=1`。现在 `test/agent-cli.test.mjs` 有两条真实进程树用例（向 CLI 进程组发 SIGINT、真实 `teamlead cancel`），都断言心跳停止，Windows 上 skip。
+- **执行**：已执行。PR #53 对应提交 + 红队复审 `b0c3db4`。
+- **产物**：同上。
+
+### C. `run --cwd` 不校验（D3，中）
+
+- **创意**：`--cwd` 写错时应该当场说清楚。`resume` 早就有 `run-cwd-missing`，`run` 没有：目录不存在时先落一条 failed 记录、跑两次注定失败的规划，再把原因归到 `planning` 上。
+- **判决**：通过。红队扩到 `statSync` 判「必须是目录」，`run` 与 `demo` 同源校验，都在写任何运行记录之前以退出码 2 退出。
+- **证据**：修复前 `teamlead run "…" --cwd /nonexistent --no-preflight` 退出码 1，状态目录里多一条 `failed` 记录，提示是「planner did not return a usable plan」。现在 `test/teamlead-bin.test.mjs` 覆盖目录不存在与指向文件两种输入。
+- **执行**：已执行，同 PR。
+- **产物**：同上。
+
+### D. MCP 文本把对象型错误渲染成 `[object Object]`（D4，低中）
+
+- **创意**：第 8 轮台账 A 条留的尾巴。`renderRunText` 直接插值 `run.error` 与子任务 `error`，错误是对象时原因与下一步一起丢。
+- **判决**：通过，按红队扩到 CLI：`errorText` 放进 `lib/errors.js`，对象依次取 `message`、`code`、JSON 文本，最后回落 `unknown error`；`bin/teamlead.js` 的 `statusLine` 与「原因」行复用同一函数；`structuredContent` 里的 error 仍是原对象。
+- **证据**：修复前 `renderRunText({ error: { message: 'x' } })` 输出 `原因：[object Object]`。仓库里 `run.error`/`subtask.error` 的写入点都是字符串，对象形态来自宿主或 worker 记录透传，测试按该形状构造——所以这是「渲染层没有防线」，不是新跑出来的 run 会立刻踩到。
+- **执行**：已执行，同 PR。
+- **产物**：同上。
+
+### E. CI 整轮重跑把 flaky 遮住（D5，待用户拍板）
+
+- **创意**：`.github/workflows/test.yml` 在失败后再整轮 `npm test` 一次，绿了就算过。偶发失败永远不会让 CI 变红，也没有地方记录哪条用例在抖；一次真实失败只要第二遍碰巧通过也会被吞掉。
+- **判决**：需用户拍板。可选做法：只重试已知 flaky 的用例（`--test-name-pattern`）、把二跑结果单独上报、或至少把 flaky 名单写进文档。本轮不动 CI。
+- **证据**：`.github/workflows/test.yml` 的「Run tests again」步骤；`CHANGELOG.md` 已承认部分时序测试在 Windows 上偶发失败（收尾删临时目录时的 `ENOTEMPTY`）。本轮 20 次 CI 全绿，没有失败记录可归因。
+- **执行**：未执行，等决定。
+- **产物**：无。
+
+### 下一轮候选
+
+1. **`id_rsabak` / `id_rsakey` 前缀边界**：现在私钥正则按 `[._-]` 或结尾分界，`id_rsabak` 这类没有分隔符的备份名仍不会命中；要不要按裸前缀判，需要先确认不会误伤 `id_rsa_notes.md` 这类普通文件名。
+2. **`errorText` 的 JSON 回退**：对象没有 `message` 也没有 `code` 时会 `JSON.stringify` 整个对象，长度与敏感字段（token、路径）都还没约束；先定截断长度与字段黑名单。
+3. **DSH `summarizeError` 与 `store.js` 的同类插值**：`lib/index.js` 的 `explainStatus`、`lib/store.js` 的渲染仍有直接插值，与本轮 D4 同源，下一轮一起收敛到 `errorText`。
+4. **`killTree` 的窄窗口**：`exitCode`/`signalCode` 判空之后再取组 id，理论上仍有一个「leader 已退出、pid 被复用」的极窄窗口；要闭合需要把组 id 记进 run 记录，代价更高，先记录。
+5. **Windows 信号实机验证**：D2 的进程树用例在 Windows 上 skip，`taskkill /T` 路径只有单测，没有实机证据。
+6. **CHANGELOG 补 SIGHUP**：`Unreleased` 已写 Ctrl+C/SIGTERM，父进程被 SIGHUP 终止时的行为没写进去。
+7. **`teamlead resume --dry-run`**（第 9 轮候选 1）与 `teamlead failures` 聚合视图（第 9 轮候选 3）仍然排队，本轮没有动。
+
 ## 第 9 轮
 
 ### A. `resume --dry-run`：续跑前先看清要跑什么
