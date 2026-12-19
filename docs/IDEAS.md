@@ -21,12 +21,13 @@
 - **判决**：通过，收窄执行。根因是 `lib/orchestrator.js` 的 `classifyRunFailure` 把 `interrupted` 放进归因白名单，`reclaim()` 只改 `status`/`error`/`reclaimed`、不写 `stopReason`/`settlement`，函数最终落到 `verdict('unknown')`，`failureKindLine` 对非空 kind 无条件打印。红队限定在数据层改：`status === 'interrupted'` 且没有任何证据时，最终兜底分支返回 `kind: null`，`failureKindLine` 原样跳过；不改展示层字符串、状态集合、退出码、`--json` 结构、报告与 MCP/DSH 文案，不新增「被中断，可继续」之类文案。
 - **证据**：修复前 `teamlead status` 对一条 `interrupted`、`error` 为 `host process stopped while the run was active`、无失败子任务的记录输出三行，第三行是「失败归因：unknown（未分类：证据不足，不猜）」；`lib/index.js` 约 1228 行对同一状态只写 `note:`。归因优先级 planning > environment > budget > delivery > tool > unknown 的各分支本轮一行未改。
 - **执行**：已执行，3 个文件、+84 行。`lib/orchestrator.js` 在最终 unknown 分支前加一处 `status === 'interrupted'` 判断并补 JSDoc 说明；`test/orchestrator.test.mjs` 新增表驱动用例 7 行（无证据 → `kind: null`；deadline 证据 → 仍 `unknown` 且保留 evidence；失败子任务 → 仍 `tool`；invalid plan / capability 阻断 / budgetStop / unverified → planning / environment / budget / delivery）；`test/teamlead-bin.test.mjs` 新增一条 bin 层用例（写入 run 记录后 `status` 退出码 1、`原因：` 行仍在、不含「失败归因」、run 文件字节不变、`--json` 仍是 `interrupted` 且无新增键）。反证：两条新用例先在未修基线跑红，报错分别是 `'unknown' !== null` 与输出里确实带「失败归因：unknown」那一行。验证：`node --test test/orchestrator.test.mjs` 174 通过，`node --test test/teamlead-bin.test.mjs` 43 通过（连跑两次），`npm run check` 1753 通过、0 失败，`check-pack: ok — 127 file(s)`。功能与测试提交 `ecfe730`，基线 `main` @ `d10b60d`，本文件归档为第二个提交。
-- **产物**：PR [#58](https://github.com/LittleChenLiya/teamlead/pull/58)，未合并，等红队对抗审查与测试工程师验证。
+- **产物**：PR [#58](https://github.com/LittleChenLiya/teamlead/pull/58) 已合并（squash `e5f2620`）；PR CI 4/4 绿、重跑步骤 skipped；main push run [`50508125190`](https://github.com/LittleChenLiya/teamlead/actions/runs/50508125190) 为 cancelled（原因见第 10 轮 E 的 D5 实例）。
 
 ### 下一轮候选（均未修）
 
 1. **stale settlement：resume 继承上一轮的误归因**。`settle` 把归因输入写进 `run.settlement`，`resume` 不清它；续跑如果再次中断在写 settlement 之前，读到的仍是上一轮的 `abortCause`/`downgrade`，可能把这一轮说成上一轮的原因。要修先定「settlement 的归属轮次」怎么记（轮次号还是 `resumedAt` 之后重写），本次不动。
 2. **cancelled 子任务归因：board 取消的子任务在 interrupted run 里被算成 `tool`**。`classifyRunFailure` 的 tool 分支收所有 `unfinished` 里带 `stopReason`/`error` 的子任务，哪条是被用户从看板取消的没有区分；只看 `stopReason === 'cancelled'` 会与真实 worker 失败混在一起。要修先定取消是否算「归因」，本次不动。
+3. **`subagent-unavailable` 被落成 `interrupted`（未修）**。`lib/index.js` 约 2537 行在宿主没有 `subagents` 服务时抛 `error.code = 'subagent-unavailable'`，`lib/orchestrator.js` 的规划（约 5043 行）、评审（约 5177 行）、汇总（约 5601 行）三处都把它交给 `markHostGone`（约 4863 行），`terminalStatus` 因此返回 `interrupted`，注释写的是「host went away mid-run」。结果是「宿主缺 subagents 服务」这种环境故障被记成「不是失败、可续跑」；本轮 A 修完之后，这类 run 连归因行都不再打印，环境配置错误彻底不可见。建议后续在 run 上留结构化证据（例如落 `error.code`）或给这种情况单独的状态，文案另定。本次不动。
 
 ## 创意轮次第 10 轮（A/B/C，待办与执行）
 
@@ -95,6 +96,7 @@
 - **创意**：`.github/workflows/test.yml` 在失败后再整轮 `npm test` 一次，绿了就算过。偶发失败永远不会让 CI 变红，也没有地方记录哪条用例在抖；一次真实失败只要第二遍碰巧通过也会被吞掉。
 - **判决**：需用户拍板。可选做法：只重试已知 flaky 的用例（`--test-name-pattern`）、把二跑结果单独上报、或至少把 flaky 名单写进文档。本轮不动 CI。
 - **证据**：`.github/workflows/test.yml` 的「Run tests again」步骤；`CHANGELOG.md` 已承认部分时序测试在 Windows 上偶发失败（收尾删临时目录时的 `ENOTEMPTY`）。本轮 20 次 CI 全绿，没有失败记录可归因。
+- **证据（2026-12-19 实例）**：`main` push run [`50508125190`](https://github.com/LittleChenLiya/teamlead/actions/runs/50508125190)（提交 `e5f2620`）的 `windows-latest 22` 首跑挂了两条时序用例——`test/agent-cli.test.mjs` 的 planner stall（固定 150ms 等待）与 `test/repo-side-effects.test.mjs:137`（worktree 计数多 1）。`continue-on-error` 让首跑以退出码 1 结束却仍算 `success`，触发整轮二跑；Windows 单轮约 5.5–6.5 分钟（这次首跑 `Run tests` 步骤 6m27s），二跑把 job 推过 10 分钟上限，job 被取消（job `155846172035` 上写着 `The job has exceeded the maximum execution time of 10m0s`），整轮从「红」变成 `cancelled`。这推翻了 `docs/PROGRESS.md` 里「a flake never turns CI red」的说法，而且比原文更糟：不只吞红灯，还把日志一起丢掉。
 - **执行**：未执行，等决定。
 - **产物**：无。
 
