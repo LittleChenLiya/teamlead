@@ -4808,6 +4808,45 @@ test('classifyRunFailure attributes terminal runs from stored fields', () => {
   }
 })
 
+// `interrupted` says the host went away, not that anything failed. With no
+// structured evidence there is nothing to attribute, so the run reads the same
+// in the CLI as it does in the host: not a failure, waiting to be resumed.
+test('an interrupted run is only attributed when there is evidence', () => {
+  const rows = [
+    ['host gone, nothing else recorded', {
+      status: 'interrupted', error: 'host process stopped while the run was active',
+      subtasks: [{ key: 'w1', status: 'pending' }],
+    }, null, []],
+    ['host gone, a deadline is the only evidence', {
+      status: 'interrupted', error: 'deadline exceeded', subtasks: [{ key: 'w1', status: 'pending' }],
+    }, 'unknown', [{ source: 'run', key: 'error', field: 'deadline', value: true }]],
+    ['host gone, a worker had already stopped', {
+      status: 'interrupted', error: 'host process stopped while the run was active',
+      subtasks: [{ key: 'w1', status: 'failed', stopReason: 'error' }],
+    }, 'tool', [{ source: 'subtask', key: 'w1', field: 'stopReason', value: 'error' }]],
+    ['host gone after an invalid plan', {
+      status: 'interrupted', plan: { mode: 'invalid' },
+    }, 'planning', [{ source: 'plan', key: 'plan', field: 'mode', value: 'invalid' }]],
+    ['host gone with a capability block', {
+      status: 'interrupted', subtasks: [{ key: 'w1', status: 'blocked', blockKind: 'capability' }],
+    }, 'environment', [{ source: 'subtask', key: 'w1', field: 'blockKind', value: 'capability' }]],
+    ['host gone after a budget stop', {
+      status: 'interrupted', budgetStop: { detail: 'token budget reached (10/10 tokens)' },
+    }, 'budget', [{ source: 'run', key: 'budgetStop', field: 'present', value: true }]],
+    ['host gone with an unverified subtask', {
+      status: 'interrupted', subtasks: [{ key: 'w1', status: 'unverified' }],
+    }, 'delivery', [{ source: 'subtask', key: 'w1', field: 'status', value: 'unverified' }]],
+  ]
+  for (const [name, run, kind, evidence] of rows) {
+    const verdict = classifyRunFailure(run)
+    assert.equal(verdict.kind, kind, name)
+    assert.equal(verdict.legacy, false, name)
+    assert.deepEqual(verdict.failureEvidence, evidence, name)
+    if (kind === null) assert.equal(failureKindLine(run), '', name)
+    else assert.match(failureKindLine(run), new RegExp(`^失败归因：${kind}（`, 'u'), name)
+  }
+})
+
 test('a budget stop outranks a failed subtask in the attribution', () => {
   const run = {
     status: 'partial',
