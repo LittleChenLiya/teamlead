@@ -373,6 +373,35 @@ test('renderRunText tells a caller how to keep waiting for an active run', () =>
   assert.doesNotMatch(text, /workspace:/u)
 })
 
+test('renderRunText shows an object error message instead of [object Object]', () => {
+  const text = renderRunText({
+    id: 'run-object-error',
+    status: 'failed',
+    goal: '把网关调用接上',
+    error: { message: '网关没有响应' },
+    subtasks: [{ index: 1, title: '写说明', status: 'failed', error: { code: 'E1', message: '子任务失败原因' } }],
+  })
+  assert.doesNotMatch(text, /\[object Object\]/u)
+  assert.match(text, /原因：网关没有响应/u)
+  assert.match(text, /（子任务失败原因）/u)
+
+  // A string error is already the message; its rendering must not change.
+  const plain = renderRunText({ id: 'run-string-error', status: 'failed', goal: 'x', error: '字符串原因', subtasks: [] })
+  assert.match(plain, /原因：字符串原因/u)
+
+  // An object without a message still has to read as something.
+  const coded = renderRunText({
+    id: 'run-coded-error',
+    status: 'failed',
+    goal: 'x',
+    error: { code: 'E2' },
+    subtasks: [{ index: 1, title: '写说明', status: 'failed', error: { retryable: false } }],
+  })
+  assert.doesNotMatch(coded, /\[object Object\]/u)
+  assert.match(coded, /原因：E2/u)
+  assert.match(coded, /（\{"retryable":false\}）/u)
+})
+
 test('renderRunText carries the workspace section a refused merge needs', () => {
   const run = {
     id: '20261218T030303-abcd',

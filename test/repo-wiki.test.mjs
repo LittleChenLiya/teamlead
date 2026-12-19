@@ -22,6 +22,8 @@ async function fixture() {
   }, null, 2))
   await fsp.writeFile(path.join(root, 'README.md'), '# Repo Wiki Fixture\n\nA fixture for source-backed ontology tests.\n')
   await fsp.writeFile(path.join(root, '.env'), 'SECRET=do-not-read\n')
+  await fsp.writeFile(path.join(root, 'credentials.json'), '{"token":"do-not-export-credentials"}\n')
+  await fsp.writeFile(path.join(root, 'secrets.yaml'), 'token: do-not-export-secrets\n')
   await fsp.writeFile(path.join(root, 'node_modules', 'ignored', 'index.js'), 'export const ignored = true\n')
   await fsp.writeFile(path.join(root, 'src', 'index.js'), "import { helper } from '../lib/helper.js'\nexport const value = helper()\n")
   await fsp.writeFile(path.join(root, 'src', 'service.py'), 'def serve():\n    return "ok"\n')
@@ -50,6 +52,9 @@ test('generate builds all card types, module relations and source citations', as
     const src = snapshot.modules.find(module => module.slug === '/src')
     assert.ok(src.depends_on.some(relation => relation.target === '/lib'))
     assert.ok(src.sources.every(source => !source.path.includes('node_modules') && source.path !== '.env'))
+    // The credential list is shared with the harvest filter, so a name it calls
+    // a secret must not reach the generated wiki either.
+    assert.doesNotMatch(JSON.stringify(snapshot), /do-not-export/u)
     assert.ok(src.sources.every(source => source.lineStart >= 1 && source.lineEnd >= source.lineStart))
     assert.equal(snapshot.wiki.length, 6)
   } finally {

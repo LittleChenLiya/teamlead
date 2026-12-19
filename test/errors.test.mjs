@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { classifyError, describeError, summarizeError } from '../lib/errors.js'
+import { classifyError, describeError, errorText, summarizeError } from '../lib/errors.js'
+
+test('an error field renders as text whatever shape the record stored', () => {
+  assert.equal(errorText('网关没有响应'), '网关没有响应')
+  assert.equal(errorText({ message: '网关没有响应' }), '网关没有响应')
+  assert.equal(errorText({ code: 'E1' }), 'E1')
+  assert.equal(errorText({ retryable: false }), '{"retryable":false}')
+  assert.equal(errorText({}), 'unknown error')
+  assert.equal(errorText(null), '')
+  // A circular object cannot be serialized; the text must still be readable.
+  const circular = { retryable: true }
+  circular.self = circular
+  assert.equal(errorText(circular), 'unknown error')
+})
 
 test('a Windows sandbox launch failure is explained as a host problem', () => {
   const text = '[error: windows-acl-run: --temp is not an existing directory]'

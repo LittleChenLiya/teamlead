@@ -106,6 +106,117 @@ test('teamlead runs a goal and a second process reads the report back', async t 
   assert.match(report.stdout, /子任务已经执行/u)
 })
 
+test('SIGINT to the CLI process group takes the agent down with it', {
+  skip: process.platform === 'win32' ? 'POSIX process groups are what this exercises' : false,
+  timeout: 60_000,
+}, async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const heartbeat = path.join(workspace, 'heartbeat.log')
+  const sizeOf = () => readFile(heartbeat).then(buffer => buffer.length, () => 0)
+  // Ctrl+C reaches the foreground process group, and the CLI is detached here so
+  // this process can signal exactly that group. The fake agent ignores the
+  // polite signals, so only the CLI can take it down: on a build without the
+  // handler the agent survives the interrupt.
+  const child = spawn(process.execPath, [
+    path.join(root, 'bin', 'teamlead.js'), 'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--no-preflight',
+    '--wait', '300',
+  ], {
+    cwd: root,
+    env: {
+      ...process.env,
+      FAKE_AGENT_HANG_MS: '120000',
+      FAKE_AGENT_HEARTBEAT_FILE: heartbeat,
+      FAKE_AGENT_IGNORE_SIGNALS: '1',
+    },
+    detached: true,
+    stdio: 'ignore',
+  })
+  t.after(() => {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      // Already gone, or the group never existed.
+    }
+  })
+  const started = Date.now()
+  while (await sizeOf() === 0 && Date.now() - started < 30_000) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  assert.ok(await sizeOf() > 0, 'the fake agent never started writing its heartbeat')
+
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })))
+  process.kill(-child.pid, 'SIGINT')
+  const { code, signal } = await closed
+  assert.equal(code, 130)
+  assert.equal(signal, null)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  const atInterrupt = await sizeOf()
+  await new Promise(resolve => setTimeout(resolve, 500))
+  assert.equal(await sizeOf(), atInterrupt, 'the agent kept writing after the CLI was interrupted')
+})
+
+test('teamlead cancel stops the live run and its worker process tree', {
+  skip: process.platform === 'win32' ? 'POSIX process groups are what this exercises' : false,
+  timeout: 60_000,
+}, async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const heartbeat = path.join(workspace, 'heartbeat.log')
+  const sizeOf = () => readFile(heartbeat).then(buffer => buffer.length, () => 0)
+  // The agent ignores SIGTERM and would run for two minutes on its own, so the
+  // heartbeat stopping is the cancel's doing, not a natural exit.
+  const first = startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', workspace,
+    '--no-preflight',
+    '--wait', '300',
+    '--json',
+  ], {
+    env: {
+      ...process.env,
+      FAKE_AGENT_HANG_MS: '120000',
+      FAKE_AGENT_HEARTBEAT_FILE: heartbeat,
+      FAKE_AGENT_IGNORE_SIGNALS: '1',
+    },
+  })
+  const exited = new Promise(resolve => first.child.once('exit', (code, signal) => resolve({ code, signal })))
+  const record = await waitForRunRecord(stateDir)
+  const started = Date.now()
+  while (await sizeOf() === 0 && Date.now() - started < 30_000) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  assert.ok(await sizeOf() > 0, 'the fake agent never started writing its heartbeat')
+
+  const cancelled = await startBin('teamlead.js', ['cancel', record.id, '--state-dir', stateDir]).done
+  assert.equal(cancelled.code, 0, cancelled.stderr)
+
+  // The run exits 130, and the agent's heartbeat must stop without waiting for
+  // its own two-minute hang to end.
+  const { code } = await exited
+  assert.equal(code, 130)
+  const deadline = Date.now() + 8000
+  let previous = await sizeOf()
+  let stableSince = Date.now()
+  let stopped = false
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const size = await sizeOf()
+    if (size !== previous) {
+      previous = size
+      stableSince = Date.now()
+    } else if (Date.now() - stableSince >= 400) {
+      stopped = true
+      break
+    }
+  }
+  assert.ok(stopped, 'the agent kept writing after teamlead cancel returned')
+})
+
 test('teamlead demo starts the built-in read-only run and links the project', async t => {
   const { stateDir, workspace } = await tempDirs(t)
   const result = await startBin('teamlead.js', [
@@ -130,6 +241,60 @@ test('teamlead demo starts the built-in read-only run and links the project', as
   ], { env: { ...process.env, TEAMLEAD_TIPS: '1', TEAMLEAD_LANG: 'en-US' } }).done
   assert.equal(again.code, 0, again.stderr)
   assert.doesNotMatch(again.stdout, /star helps/)
+})
+
+test('run refuses a missing --cwd before it writes a run record', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const missing = path.join(workspace, 'not-here')
+  const result = await startBin('teamlead.js', [
+    'run', '写一份说明',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', missing,
+    '--no-preflight',
+  ]).done
+  // A usage mistake exits 2 like the other argument errors, and the state
+  // directory stays untouched: an unusable run must not leave a failed record
+  // that blames the planner.
+  assert.equal(result.code, 2, result.stderr)
+  assert.match(result.stderr, /工作目录 .* 不存在/u)
+  assert.deepEqual(await readdir(stateDir), [])
+})
+
+test('run and demo refuse a --cwd that is a file', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const file = path.join(workspace, 'notes.txt')
+  await writeFile(file, 'not a directory\n')
+  for (const args of [
+    ['run', '写一份说明'],
+    ['demo'],
+  ]) {
+    const result = await startBin('teamlead.js', [
+      ...args,
+      '--agent-command', agentCommand,
+      '--state-dir', stateDir,
+      '--cwd', file,
+      '--no-preflight',
+    ]).done
+    assert.equal(result.code, 2, `${args[0]}: ${result.stderr}`)
+    assert.match(result.stderr, /不是目录/u, args[0])
+  }
+  // demo validates too: no run record may be created for an unusable workspace.
+  assert.deepEqual(await readdir(stateDir), [])
+})
+
+test('demo refuses a missing --cwd before it writes a run record', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const result = await startBin('teamlead.js', [
+    'demo',
+    '--agent-command', agentCommand,
+    '--state-dir', stateDir,
+    '--cwd', path.join(workspace, 'gone'),
+    '--no-preflight',
+  ]).done
+  assert.equal(result.code, 2, result.stderr)
+  assert.match(result.stderr, /工作目录 .* 不存在/u)
+  assert.deepEqual(await readdir(stateDir), [])
 })
 
 test('doctor asks once for a star in a forced tip environment', async t => {
