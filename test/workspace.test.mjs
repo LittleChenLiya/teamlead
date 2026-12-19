@@ -828,6 +828,56 @@ test('a declared credential file is not force-added', async () => {
   assert.equal((await git(work.dir, ['ls-files', '--', '.env.local', 'credentials/server.pem'])).trim(), '')
 })
 
+test('every ssh private key name is kept out of the harvest, not just id_rsa', async () => {
+  // `id_ed25519` was a private key to the guard and an ordinary deliverable to
+  // the harvest, so a declared one was force-added into the branch. The three
+  // call sites now share one list, and `id_rsa` keeps its old behaviour.
+  const repo = await makeRepo({ 'notes.txt': 'line one\n', '.gitignore': 'id_*\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-secret-key-names', index: 1 })
+    await fsp.writeFile(path.join(work.dir, 'id_rsa'), 'PRIVATE\n', 'utf8')
+    await fsp.writeFile(path.join(work.dir, 'id_ed25519'), 'PRIVATE\n', 'utf8')
+
+    const harvested = await manager.harvest({
+      dir: work.dir,
+      branch: work.branch,
+      index: 1,
+      artifacts: ['id_rsa', 'id_ed25519'],
+    })
+    assert.equal(harvested.status, 'no-changes', harvested.detail)
+    assert.match(harvested.detail, /credential file/)
+    assert.equal((await git(work.dir, ['ls-files', '--', 'id_rsa', 'id_ed25519'])).trim(), '')
+  } finally {
+    await removeTree(repo)
+  }
+})
+
+test('a worker commit that carries id_ed25519 blocks the merge like id_rsa', async () => {
+  const repo = await makeRepo({ 'notes.txt': 'line one\n' })
+  try {
+    const manager = managerFor(repo)
+    const work = await manager.prepare({ runId: 'run-secret-key-commit', index: 1 })
+    await fsp.writeFile(path.join(work.dir, 'id_ed25519'), 'PRIVATE\n', 'utf8')
+    await fsp.writeFile(path.join(work.dir, 'id_rsa'), 'PRIVATE\n', 'utf8')
+    await fsp.writeFile(path.join(work.dir, 'report.txt'), 'report\n', 'utf8')
+    await git(work.dir, ['add', '-A'])
+    await git(work.dir, ['commit', '-m', 'worker commit'])
+
+    const outcomes = await manager.mergeAll([{
+      index: 1,
+      dir: work.dir,
+      branch: work.branch,
+      artifacts: ['report.txt'],
+    }])
+    assert.equal(outcomes[0].status, 'blocked-credentials', outcomes[0].detail)
+    assert.deepEqual(outcomes[0].files, ['id_ed25519', 'id_rsa'])
+    assert.equal((await git(repo, ['ls-files', '--', 'id_ed25519', 'id_rsa', 'report.txt'])).trim(), '')
+  } finally {
+    await removeTree(repo)
+  }
+})
+
 test('a large ignored tree does not overflow the merge guard', async () => {
   // `git status --ignored -uall` printed one line per generated file: 43k long
   // names produced 9,065,400 bytes, past the 8 MiB cap, and every merge became
