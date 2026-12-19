@@ -35,7 +35,7 @@
 - **判决**：通过。红队收窄到三处、不加命令与参数：① `followupEffect` 在 `completed` 且存在未应用答复时返回 `next-resume`，不再报 `none`，中文 detail 写明「有一个答复还没用上，下次 resume 会重新汇总（可能产生调用）」；② CLI `status` 与 ③ MCP `teamlead_status` 的文本各加同一句，`--json`、`structuredContent`、`summarizeRun`、`explainStatus` 与退出码都不动。`running` 时不进这个分支（`appliedAt: null` 是常态），`failed`/`interrupted` 也不进（待应用指令同样是常态）。
 - **证据**：修复前 `followupEffect({ status: 'completed', followups: [{ kind: 'answer', appliedAt: null }] })` 落到最后的 `none`，`renderRunText` 与 `printRun` 对这条 run 不作声；`lib/orchestrator.js` 里 `hasUnappliedAnswer` 早已被 `resume` 用来强制重开 `completed` run（第 7027–7032 行），只有状态展示没跟上。
 - **执行**：已执行，改动 7 个文件、+139/−2 行（含本节归档）。`lib/orchestrator.js` 导出 `hasUnappliedAnswer` 并在 `followupEffect` 增 `completed` + 未应用答复分支（+11/−1）；`bin/teamlead.js` 的 `printRun` 与 `lib/mcp-server.js` 的 `renderRunText` 各加一行中文提示（+7/−1、+6）；测试 `test/teamlead-bin.test.mjs`、`test/mcp-server.test.mjs`、`test/dialog.test.mjs`（+91）。`npm run check` 全绿：1751 条测试通过、0 失败，`check-pack: ok — 127 file(s)`。把三个源文件 stash 掉再跑新用例，4 条断言按预期失败，证明用例不是空跑。
-- **产物**：无 PR——本机没有 GitHub 写凭据（`gh` 未登录、`GITHUB_TOKEN`/`GH_TOKEN` 均未设置），改动只提交在本地分支 `trae/agent-5e7e033869748660`，可 apply 的补丁与 PR 草稿放在 `qa/unapplied-answer-visibility.patch`、`qa/unapplied-answer-visibility-pr.md`。
+- **产物**：PR [#55](https://github.com/LittleChenLiya/teamlead/pull/55)，按管理员通道 `gh pr merge --squash --admin` 合并到 `main`。补丁与草稿原件在 `qa/unapplied-answer-visibility.patch`、`qa/unapplied-answer-visibility-pr.md`（`qa/` 被忽略、不进仓库）；本机没有写凭据时改动曾只落在分支 `trae/agent-5e7e033869748660`（`edba70c`），补丁按 `fc23dac` 重新核对后应用。
 
 ## 第 10 轮
 
