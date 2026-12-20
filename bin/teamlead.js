@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 import { AGENT_PRESETS, parseEnvAssignments, resolveAgentPreset } from '../lib/agent-cli.js'
 import { classifyError, corruptStateError, errorText, unknownRunError } from '../lib/errors.js'
+import { handoffLines } from '../lib/handoff.js'
 import { resolveConfig } from '../lib/index.js'
 import { failureKindLine, hasUnappliedAnswer } from '../lib/orchestrator.js'
 import { createStore, TERMINAL_STATUSES } from '../lib/store.js'
@@ -681,6 +682,11 @@ async function printRun(runtime, run, options) {
     && options.waitSeconds <= 0) {
     process.stdout.write('还在跑。用 teamlead status <runId> --wait 600 继续等。\n')
     return 0
+  }
+  // 交接包只属于 `status`：`run` 与 `resume` 刚跑完就把报告打完，脚本也在解析
+  // 它们的输出，两处保持原样。
+  if (options.command === 'status') {
+    for (const line of handoffLines(run)) process.stdout.write(`${line}\n`)
   }
   const report = await runtime.report(run.id)
   if (report) process.stdout.write(`\n${report}\n`)

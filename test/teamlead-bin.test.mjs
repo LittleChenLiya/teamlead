@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -932,6 +933,41 @@ test('a terminal run prints one failure-attribution line and keeps its exit code
   assert.doesNotMatch(finished.stdout, /失败归因/u)
 })
 
+test('status hands off a terminal run with the next step and the report file', async t => {
+  const { stateDir, workspace } = await tempDirs(t)
+  const shared = ['--agent-command', agentCommand, '--state-dir', stateDir, '--cwd', workspace, '--no-preflight']
+  const stopped = await startBin('teamlead.js', [
+    'run', '写一份说明', ...shared, '--wait', '120', '--max-calls', '2',
+  ], { env: { ...process.env, FAKE_PLAN_MODE: 'multi' } }).done
+  assert.equal(stopped.code, 1, stopped.stderr)
+  // `run` ends with the report it just produced; the handoff belongs to `status`
+  // only, so a script parsing `run` sees the output it always saw.
+  assert.doesNotMatch(stopped.stdout, /^下一步：/mu)
+  assert.doesNotMatch(stopped.stdout, /^报告：/mu)
+  const id = /已开始 (\S+)/u.exec(stopped.stderr)?.[1]
+  assert.ok(id, `no run id in:\n${stopped.stderr}`)
+
+  const shown = await startBin('teamlead.js', ['status', id, '--state-dir', stateDir, '--wait', '0']).done
+  assert.equal(shown.code, 1, shown.stderr)
+  assert.match(shown.stdout, /^下一步：提高预算只能新开 run$/mu)
+  const reportLine = /^报告：(.*)$/mu.exec(shown.stdout)?.[1]
+  assert.ok(reportLine, `no report line in:\n${shown.stdout}`)
+  // The path is the one the engine wrote, not one the CLI guessed.
+  assert.equal(reportLine, path.join(stateDir, 'reports', `${id}.md`))
+  assert.ok(existsSync(reportLine), `${reportLine} was named but was not written`)
+  // Two lines, not a second copy of the report's own `## 未交付` section.
+  assert.equal((shown.stdout.match(/^下一步：/gmu) ?? []).length, 1)
+  assert.equal((shown.stdout.match(/^报告：/gmu) ?? []).length, 1)
+
+  // `resume` keeps its old output too, even when it stops below `completed`.
+  const resumed = await startBin('teamlead.js', [
+    'resume', id, ...shared, '--wait', '120',
+  ]).done
+  assert.equal(resumed.code, 1, resumed.stderr)
+  assert.doesNotMatch(resumed.stdout, /^下一步：/mu)
+  assert.doesNotMatch(resumed.stdout, /^报告：/mu)
+})
+
 test('status gives an interrupted run no failure attribution when nothing failed', async t => {
   const { stateDir } = await tempDirs(t)
   const runs = path.join(stateDir, 'runs')
@@ -959,6 +995,10 @@ test('status gives an interrupted run no failure attribution when nothing failed
   assert.equal(shown.code, 1, shown.stderr)
   assert.match(shown.stdout, /原因：host process stopped while the run was active/u)
   assert.doesNotMatch(shown.stdout, /失败归因/u)
+  // Nothing is blamed, so no next step is invented; the report has no artifact
+  // either, so the handoff names the command instead of a path.
+  assert.doesNotMatch(shown.stdout, /下一步：/u)
+  assert.match(shown.stdout, /报告：teamlead report run-interrupted-quiet/u)
   assert.equal(await readFile(file, 'utf8'), before, 'status must not rewrite the run file')
 
   const listed = await startBin('teamlead.js', ['status', id, '--state-dir', stateDir, '--wait', '0', '--json']).done
@@ -993,6 +1033,8 @@ test('status --wait 0 reports a terminal run instead of calling it running', asy
   assert.equal(done.code, 0, done.stderr)
   assert.match(done.stdout, /子任务已经执行/u)
   assert.doesNotMatch(done.stdout, /还在跑/u)
+  // A clean completion has nothing to hand off.
+  assert.doesNotMatch(done.stdout, /^下一步：/mu)
 
   // A run that is still alive keeps the old answer: waiting is the next step.
   const alive = startBin('teamlead.js', [
