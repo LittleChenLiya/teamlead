@@ -27,7 +27,7 @@
   - 覆盖测试：`test/handoff.test.mjs` 10 条（五种 kind 与 cancelled 的动作、planning 两种子情形共用一条且都点名「CLI 没有回答命令」、无证据时不编步骤、动作措辞与归因行同源、completed 与运行中无交接、有/无报告产物的两行、interrupted 只有报告行、不重复未完成子任务且不写「没有失败」、同一 run 两次输出一致）；`test/teamlead-bin.test.mjs` 新增「status hands off a terminal run…」（`run` 没有交接行；`status` 正好两行，报告路径等于 `<stateDir>/reports/<id>.md` 且文件存在；`resume` 也没有交接行），并在 interrupted 与 `status --wait 0` 两条既有用例里补断言。
   - 变异验证：删掉 `printRun` 里新增的调用行（不动 `lib/handoff.js`），新增用例与补断言的 interrupted 用例共 2 条变红（`AssertionError`）；恢复后全绿。
 - **执行**：已执行。分支 `feat/status-handoff`，基线 `main` @ `e5f2620`，相对 main 共 7 个文件、+318 行（`git diff --numstat origin/main..HEAD`）：`lib/orchestrator.js` +44、`bin/teamlead.js` +6、新增 `lib/handoff.js`（34 行）、`package.json` 的 `files` 登记 `lib/handoff.js`、新增 `test/handoff.test.mjs`（159 行）、`test/teamlead-bin.test.mjs` +42、本文件 +32。验证：`npm run check` 1764 通过、0 失败，`check-pack: ok — 128 file(s) in the tarball; all 94 file(s) reachable`（原 127 / 93，正好多这一个模块）。
-- **产物**：PR [#59](https://github.com/LittleChenLiya/teamlead/pull/59)，最终测试数 1764，合并提交号以 PR 页面为准。红队两轮：首轮阻断 0、should-fix 2（planning 文案、本文件两处轮次引用）；终审阻断 0、should-fix 4（改动清单与行数、CI 证据、偏离理由表述、本文件执行行数字），全部修完；4 条 nit 转入「下一轮候选」。CI（run 50627447164）ubuntu/windows × Node 22/24 四个 job 全 success，但 CI 只跑 `npm test`，`check-pack` 的 128 文件 / 94 可达是本地证据。
+- **产物**：PR [#59](https://github.com/LittleChenLiya/teamlead/pull/59)，最终测试数 1764，合并提交号以 PR 页面为准。红队两轮：首轮阻断 0、should-fix 2（planning 文案、本文件两处轮次引用）；终审阻断 0、should-fix 4（改动清单与行数、CI 证据、偏离理由表述、本文件执行行数字），全部修完；4 条 nit 转入「下一轮候选」。CI 的四个 job（ubuntu/windows × Node 22/24）全 success，结果见 PR checks；CI 只跑 `npm test`，`check-pack` 的 128 文件 / 94 可达是本地证据。
 
 ### 同批未执行的两条（判决推迟，沿用既有记录）
 
