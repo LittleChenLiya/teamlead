@@ -174,7 +174,7 @@ async function evaluateAuthBlocked() {
   })
 }
 
-const CASES = [
+export const CASES = [
   ['quick', evaluateQuick],
   ['multi', evaluateMulti],
   ['deliverable-report-only', evaluateDeliverable],

@@ -29,3 +29,16 @@ test('withWorkspace hands out a workspace, then removes the whole run directory'
   })
   await assert.rejects(access(seen.base), 'a finished workspace must be cleaned up')
 })
+
+test('the evaluation still declares exactly the five documented scenarios', async () => {
+  // Dropping a case from the script used to go unnoticed: `check` then printed
+  // "4/4 场景通过" and stayed green. The list is the coverage, so it is asserted.
+  const { CASES } = await import('../scripts/eval-first-run.mjs')
+  assert.deepEqual(CASES.map(([name]) => name), [
+    'quick',
+    'multi',
+    'deliverable-report-only',
+    'deliverable-short-rejected',
+    'auth-classification',
+  ])
+})

@@ -366,11 +366,28 @@ test('--stub together with configured runners is refused instead of silently ign
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'teamlead-bench-conflict-'))
   t.after(() => fsp.rm(dir, { recursive: true, force: true }))
   const runner = { command: process.execPath, args: ['-e', 'process.exit(0)'] }
-  const config = path.join(dir, 'benchmark.json')
-  await fsp.writeFile(config, JSON.stringify({ runners: { baseline: runner, superagent: runner } }))
-  const result = await runBenchmarkCli(['--stub', '--config', config])
+  const full = path.join(dir, 'full.json')
+  await fsp.writeFile(full, JSON.stringify({ runners: { baseline: runner, superagent: runner } }))
+  const fullResult = await runBenchmarkCli(['--stub', '--config', full])
+  assert.equal(fullResult.code, 2, fullResult.stderr)
+  assert.match(fullResult.stderr, /--stub/u)
+  // A half-written config (one runner only) must not fall back to the stub either.
+  const half = path.join(dir, 'half.json')
+  await fsp.writeFile(half, JSON.stringify({ runners: { baseline: runner } }))
+  const halfResult = await runBenchmarkCli(['--stub', '--config', half])
+  assert.equal(halfResult.code, 2, halfResult.stderr)
+  assert.match(halfResult.stderr, /--stub/u)
+})
+
+test('an unwritable --out path exits with a message, not a stack trace', async t => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'teamlead-bench-out-'))
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  const blocker = path.join(dir, 'blocker')
+  await fsp.writeFile(blocker, 'not a directory\n')
+  const result = await runBenchmarkCli(['--stub', '--out', path.join(blocker, 'out.json')])
   assert.equal(result.code, 2, result.stderr)
-  assert.match(result.stderr, /--stub/u)
+  assert.match(result.stderr, /--out/u)
+  assert.doesNotMatch(result.stderr, /\n\s+at /u, 'a usage error must not print a stack')
 })
 
 test('the npm benchmark script stays an explicit stub run', async () => {

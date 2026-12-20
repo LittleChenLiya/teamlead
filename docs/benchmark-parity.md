@@ -35,12 +35,15 @@ runner 协议：stdin 收一行 JSON `{"prompt":"…","caseId":"…","workdir":"
 runner 退出码非 0 会**中止整轮**：已经跑完的 case 不会输出，stdout 没有 JSON，命令以退出码 1 结束。
 要逐 case 容错，请在 runner 内部捕获错误并返回带 `status` 的结果，不要靠退出码表达「这个 case 失败」。
 
-runner 直接用 `spawn(command, args)` 启动，不经过 shell：`command` 必须能直接执行。Windows 上
-`npm` / `yarn` 之类的 `.cmd` 垫片不能直接 spawn，请写 `.cmd` 的绝对路径或改用一个 node 脚本做 runner。
+runner 必须是**可直接 spawn 的可执行文件**：harness 用 `spawn(command, args)` 启动，不经过 shell。
+Windows 上 npm 生成的 `.cmd` 垫片即使写绝对路径也不能直接 spawn（`EINVAL`），要么写成
+`cmd /c <垫片路径>`，要么改用一个 `.js` runner 交给 `node` 启动。（仓库里 `lib/doctor.js` 对 npm
+`.cmd` 也是这么绕的。）
 
 两种模式都不在 CI 里跑真实对比。用法与配置问题一律退出码 2 并打印原因，不会抛出堆栈：
 直接执行脚本时不带 `--stub` 也没有配好 `runners`、`--config` 指向的文件读不到或缺值、
-`--config` 里没有 `runners`、以及 `--stub` 与已配置的 runners 同时出现（这时会拒绝执行，而不是静默丢掉真实 runner）。
+`--config` 里没有 `runners`、`--out` 指向的路径写不进去、以及 `--stub` 与配置里的 runners
+同时出现（哪怕只配了一个 runner，也会拒绝执行，而不是静默丢掉真实 runner）。
 
 ## 判定规则
 
@@ -103,7 +106,7 @@ runner 直接用 `spawn(command, args)` 启动，不经过 shell：`command` 必
 - `summary.baseline` / `summary.superagent` 各有 `successes`、`score`（各 case 得分之和，满分 8）、
   `durationMs`、`usage`。
 - 退出码：`0` 通过；`1` 有违例或 runner 中途失败（此时没有 JSON）；`2` 用法/配置问题
-  （没配 runner、配置读不到或缺值、`--stub` 与真实 runner 同时出现），不是回归。
+  （没配 runner、配置读不到或缺值、`--out` 写不进、`--stub` 与真实 runner 同时出现），不是回归。
 
 ## 没覆盖什么
 

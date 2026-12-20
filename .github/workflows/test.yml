@@ -9,8 +9,9 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     # `npm run check` includes the packed-file check and the first-run eval, and
-    # the retry step can run all of it a second time; the slowest observed leg
-    # (windows, Node 24) took 6m44s, so a full retry needs more than 15 minutes.
+    # the retry step can run all of it a second time. The slowest observed leg
+    # (windows-latest, Node 22) took 7m9s on 2026-12-21, so a full retry is about
+    # 14m20s; 15 minutes left no room, 20 does.
     timeout-minutes: 20
     strategy:
       fail-fast: false

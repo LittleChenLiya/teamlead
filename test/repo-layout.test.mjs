@@ -155,18 +155,26 @@ test('npm run check runs the first-run evaluation', () => {
 test('CI runs the documented gate from a step that can fail the job', async () => {
   const workflow = await readFile(path.join(packageRoot, '.github', 'workflows', 'test.yml'), 'utf8')
   const steps = workflowSteps(workflow).filter(step => step.fields.run)
-  const gate = steps.filter(step => step.fields.run === 'npm run check')
+  // A block scalar may hold several lines; the gate counts if any line runs it.
+  const runsGate = step => (step.fields.run ?? '').split('\n').map(line => line.trim()).includes('npm run check')
+  const gate = steps.filter(runsGate)
   assert.ok(gate.length > 0,
     `CI must run the command CONTRIBUTING tells contributors to run; it currently runs: ${steps.map(step => step.fields.run).join(' | ')}`)
+  const isStrict = step => String(step.fields['continue-on-error'] ?? '').toLowerCase() !== 'true'
+  const retriedId = step => step.fields.if?.match(/steps\.([\w-]+)\.outcome\s*==\s*'failure'/u)?.[1]
   const unconditional = gate.filter(step => step.fields.if === undefined)
   assert.ok(unconditional.length > 0,
     'at least one `npm run check` step must run on every build, not only as a retry')
-  const strictRetry = gate.filter(step => step.fields['continue-on-error'] !== 'true'
-    && /failure/u.test(step.fields.if ?? ''))
   for (const step of unconditional) {
-    if (step.fields['continue-on-error'] !== 'true') continue
-    assert.ok(strictRetry.some(retry => steps.indexOf(retry) > steps.indexOf(step)),
-      'a continue-on-error step is only safe when a later step reruns the same command and can fail the job')
+    if (isStrict(step)) continue
+    assert.ok(step.fields.id,
+      'a continue-on-error gate step must declare an id, otherwise the retry cannot reference it')
+    const retry = gate.find(next => steps.indexOf(next) > steps.indexOf(step)
+      && isStrict(next)
+      && retriedId(next) === step.fields.id)
+    assert.ok(retry,
+      `a continue-on-error step needs a later strict step that reruns the gate and is gated on `
+      + `steps.${step.fields.id}.outcome == 'failure'; otherwise a failure turns the job green`)
   }
 })
 
