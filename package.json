@@ -45,6 +45,7 @@
     "lib/entry.js",
     "lib/client.js",
     "lib/orchestrator.js",
+    "lib/handoff.js",
     "lib/store.js",
     "lib/errors.js",
     "lib/usage.js",

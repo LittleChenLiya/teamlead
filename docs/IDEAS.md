@@ -11,6 +11,38 @@
 - **执行**：做了还是没做；做了就给出分支、提交与验证结果。
 - **产物**：PR 链接，或补丁与草稿的位置。
 
+## 创意轮次第 12 轮
+
+本轮只执行候选 1（终态 run 的交接包）。候选 2/3 的原文不在本轮任务的上下文里，判决与证据按第 7 轮「下一轮候选」清单与既有记录归档，不凭印象补写。
+
+### A. 终态 run 的交接包（第 7 轮 C 推迟到期，本轮执行）
+
+- **创意**：`status` 看一条 failed/partial/interrupted/cancelled 的 run 时只有状态行、原因、失败归因和工作区，没有「下一步跑什么」和「报告落在哪」；接手的人或下一次会话得自己翻 run 文件和报告目录。
+- **判决**：建议，本轮执行，并按红队修订收窄：① 只对 `status` 生效，用 `options.command === 'status'` 门控，`run`/`resume` 输出保持不变并补断言；② 不重复列未完成子任务——合并报告的「未交付」段紧跟着就打印；③ 不抢既有提示（`--wait 0` 的「还在跑」、工作区冲突的 git 命令各归各位），只对终态 run 输出，kind 为空时不编下一步；④ kind→动作映射只写一份，放在 `lib/orchestrator.js` 的 `FAILURE_KIND_LABELS` 旁边并导出纯函数，`lib/handoff.js` 只负责中文渲染；⑤ 变异验证是撤掉 `printRun` 里新增的调用行，新用例必须变红，恢复后全绿。
+- **对第 7 轮 C 前提的有意偏离**：第 7 轮 C 写的是「交接包只缺渲染，复用 `explainStatus` 的 blockers/nextSteps」，本轮没有照做，理由有两条：`explainStatus` 的下一步按 status 分叉，而交接要按 kind 分叉——同是 failed，budget 与 environment 的下一步不同，照 status 接过去就是第二套判定；那是英文句子，中文 CLI 不能直接搬，翻译一遍又是第二份文案。所以 kind→动作映射落在 `lib/orchestrator.js`，与 `FAILURE_KIND_LABELS` 同源，动作措辞直接沿用标签里的「换会话后 resume」「提高预算只能新开 run」；`lib/handoff.js` 仍只做渲染：选行、拼中文、取报告位置。
+- **行为口径**：`completed` 不输出（正常结束不需要交接）；`failed`/`partial`/`interrupted`/`cancelled` 输出一到两行。`budget` → 提高预算只能新开 run；`cancelled` → 还需要这份结果就新开 run（取消不是失败，`classifyRunFailure` 对它返回空 kind，所以按 status 判）；`planning`（计划无效 resume 重新规划；有提问要把答案写进新 run 的目标，因为 CLI 没有回答命令，两种子情形共用一条）、`environment` 换会话后 resume、`delivery` 补齐或合并产物后 resume、`tool` 修好子任务的错后 resume；kind 为 `null`（interrupted 无证据）与 `unknown`（证据不足、不猜）都不给建议，只留报告位置。报告位置取 `run.artifacts` 里 `kind: 'report'` 的实际路径，没有就写 `teamlead report <id>`，不编路径；旧 run 没有 `settlement` 时也不会被说成「没有失败」。
+- **证据**：
+  - `bin/teamlead.js` 的 `printRun` 被 `run`/`status`/`resume` 三处共用（约 610/617/624 行），原输出在失败归因之后直接进工作区与报告；交接行放在「还在跑」提前返回之后，所以非终态 `--wait 0` 的提示与退出码都没变。
+  - `lib/orchestrator.js` 的 `FAILURE_KIND_LABELS` 已有六种归因的中文说法；新增的 `FAILURE_KIND_ACTIONS` 与导出纯函数 `handoffNextStep` 就在它下面，`unknown` 故意没有动作——标签已经写了「证据不足，不猜」。
+  - 覆盖测试：`test/handoff.test.mjs` 10 条（五种 kind 与 cancelled 的动作、planning 两种子情形共用一条且都点名「CLI 没有回答命令」、无证据时不编步骤、动作措辞与归因行同源、completed 与运行中无交接、有/无报告产物的两行、interrupted 只有报告行、不重复未完成子任务且不写「没有失败」、同一 run 两次输出一致）；`test/teamlead-bin.test.mjs` 新增「status hands off a terminal run…」（`run` 没有交接行；`status` 正好两行，报告路径等于 `<stateDir>/reports/<id>.md` 且文件存在；`resume` 也没有交接行），并在 interrupted 与 `status --wait 0` 两条既有用例里补断言。
+  - 变异验证：删掉 `printRun` 里新增的调用行（不动 `lib/handoff.js`），新增用例与补断言的 interrupted 用例共 2 条变红（`AssertionError`）；恢复后全绿。
+- **执行**：已执行。分支 `feat/status-handoff`，基线 `main` @ `e5f2620`，相对 main 共 7 个文件、+318 行（`git diff --numstat origin/main..HEAD`）：`lib/orchestrator.js` +44、`bin/teamlead.js` +6、新增 `lib/handoff.js`（34 行）、`package.json` 的 `files` 登记 `lib/handoff.js`、新增 `test/handoff.test.mjs`（159 行）、`test/teamlead-bin.test.mjs` +42、本文件 +32。验证：`npm run check` 1764 通过、0 失败，`check-pack: ok — 128 file(s) in the tarball; all 94 file(s) reachable`（原 127 / 93，正好多这一个模块）。
+- **产物**：PR [#59](https://github.com/LittleChenLiya/teamlead/pull/59)，最终测试数 1764，合并提交号以 PR 页面为准。红队三轮：首轮阻断 0、should-fix 2（planning 文案、本文件两处轮次引用）；终审阻断 0、should-fix 4（改动清单与行数、CI 证据、偏离理由表述、本文件执行行数字）；再审阻断 0、should-fix 1（`lib/orchestrator.js` 注释里「写给 MCP」的错误说法改为 `written in English`，另把 PR 正文的复现命令换成可直接执行的 fixture 路径）。全部修完；4 条 nit 转入「下一轮候选」。CI 的四个 job（ubuntu/windows × Node 22/24）全 success，结果见 PR checks；CI 只跑 `npm test`，`check-pack` 的 128 文件 / 94 可达是本地证据。
+
+### 同批未执行的两条（判决推迟，沿用既有记录）
+
+- **候选 2：候选计划预览复算 `requires`/`deliverables`** —— 维持第 7 轮 B 的「阻断」：没有会在批准前使用复算结果的调用方；执行侧 router 不拷 `requires`，预览与执行看到的能力集合不是同一个（`lib/plan-preview.js` 的 `estimatePlan` 只累加子任务的调用与 token）。本轮不改。
+- **候选 3：被预算停下的 run 的单条子任务重跑** —— 维持第 6 轮 C 与第 5 轮 A 的推迟：`orchestrator.resume` 用 `run.overrides` 与当前配置取小值，调用与 token 上限只收紧不放宽，单条重跑走同一条路也救不了被预算停下的 run；revive 下游之后每条子任务都要重新计预算，不是固定加数。本轮不改。
+
+### 下一轮候选
+
+1. 交接包接进 MCP：先确认 `superagent_status` 的文本是否要同一份下一步，别与 `explainStatus` 的 `nextSteps` 重复。
+2. 报告位置的相对形式：状态目录换机器后绝对路径会失效，是否按 `--state-dir` 输出相对路径，需要另定口径。
+3. `delivery` 里「unmerged」的措辞不准：`settlement.downgrade === 'unmerged'` 走的是 `delivery`，但动作只写「补齐缺失或未验证的产物」，分支没合并这层没说。
+4. 无报告时 `teamlead report <id>` 是死路：那条 run 没有报告，命令只会回「这次运行还没有报告」；要么改成说清「没有报告」，要么只留事实、不给命令。
+5. 报告绝对路径含空格时不可直接复制：当前原样打印，粘进 shell 会断成两段，是否加引号另行决定。
+6. `handoff` 测试与实现逐字比对同一批常量，措辞整体改错也照样全绿：需要一条从用户可见文本反推 kind 的断言，而不是复制常量。
+
 ## 创意轮次第 11 轮
 
 本轮只执行红队放行的候选 3（interrupted 的归因），范围已收窄；同批另外两条缺陷未修，列在文末候选里。
