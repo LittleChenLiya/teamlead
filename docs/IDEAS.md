@@ -27,7 +27,7 @@
   - 覆盖测试：`test/handoff.test.mjs` 10 条（五种 kind 与 cancelled 的动作、planning 两种子情形共用一条且都点名「CLI 没有回答命令」、无证据时不编步骤、动作措辞与归因行同源、completed 与运行中无交接、有/无报告产物的两行、interrupted 只有报告行、不重复未完成子任务且不写「没有失败」、同一 run 两次输出一致）；`test/teamlead-bin.test.mjs` 新增「status hands off a terminal run…」（`run` 没有交接行；`status` 正好两行，报告路径等于 `<stateDir>/reports/<id>.md` 且文件存在；`resume` 也没有交接行），并在 interrupted 与 `status --wait 0` 两条既有用例里补断言。
   - 变异验证：删掉 `printRun` 里新增的调用行（不动 `lib/handoff.js`），新增用例与补断言的 interrupted 用例共 2 条变红（`AssertionError`）；恢复后全绿。
 - **执行**：已执行。分支 `feat/status-handoff`，基线 `main` @ `e5f2620`；`lib/orchestrator.js` +40、`bin/teamlead.js` +6、新增 `lib/handoff.js`（34 行）、`package.json` 的 `files` 登记 `lib/handoff.js`、新增 `test/handoff.test.mjs`（135 行）、`test/teamlead-bin.test.mjs` +42。验证：`npm run check` 1763 通过、0 失败，`check-pack: ok — 128 file(s) in the tarball; all 94 file(s) reachable`（原 127 / 93，正好多这一个模块）。
-- **产物**：按团队规则先推分支、独立红队审查通过后再开 PR，链接待补（占位）。
+- **产物**：PR [#59](https://github.com/LittleChenLiya/teamlead/pull/59)。独立红队审查阻断 0 条、should-fix 2 条（planning 文案、本文件两处轮次引用）已在开 PR 前修复，4 条 nit 转入「下一轮候选」；CI 结果见 PR checks。
 
 ### 同批未执行的两条（判决推迟，沿用既有记录）
 
