@@ -4,7 +4,11 @@
  *
  * Each case drives the real CLI/bin entry point with the fake agent backend,
  * isolated state and a non-git workspace. No network or model quota is involved.
- * Run with `npm run eval:first-run`; CI gets a non-zero exit on any regression.
+ * Run it with `npm run eval:first-run`; `npm run check` runs it after the test
+ * suite and CI runs `npm run check`, so any failing scenario exits 1 and turns
+ * the build red. `--json` prints a machine-readable summary, `--only=<case>`
+ * runs one scenario. It proves the CLI paths, not model quality: real backends,
+ * the DSH host and the UI are covered by the acceptance commands instead.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'

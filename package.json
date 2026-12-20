@@ -163,12 +163,12 @@
   },
   "scripts": {
     "test": "node --test --test-concurrency=2 \"test/*.test.mjs\"",
-    "check": "npm test && npm run check-pack",
+    "check": "npm test && npm run check-pack && npm run eval:first-run",
     "check-pack": "node scripts/check-pack.mjs",
     "eval:first-run": "node scripts/eval-first-run.mjs",
     "acceptance:real-prompt": "node scripts/acceptance-real-prompt.mjs",
     "acceptance:host-mcp": "node scripts/acceptance-host-mcp.mjs",
-    "benchmark:parity": "node scripts/benchmark-parity.mjs",
+    "benchmark:parity": "node scripts/benchmark-parity.mjs --stub",
     "test:host-integration": "node --test --test-concurrency=2 test/wizard.test.mjs test/doctor.test.mjs test/host-integrations.test.mjs test/console-integrations.test.mjs test/plan-preview.test.mjs test/automation-rules.test.mjs test/plugin.test.mjs"
   },
   "keywords": [

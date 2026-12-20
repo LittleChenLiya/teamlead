@@ -8,7 +8,10 @@ on:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    # The gate now also packs the tarball and runs the first-run evaluation, and
+    # the retry step can run the whole thing twice; 10 minutes was measured
+    # without those two steps.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -19,10 +22,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
-      - name: Run tests
+      - name: Run the documented gate (tests, packed-file check, first-run eval)
         id: tests
         continue-on-error: true
-        run: npm test
-      - name: Run tests again (Windows file locking makes a few timing tests flaky)
+        run: npm run check
+      - name: Run it again (Windows file locking makes a few timing tests flaky)
         if: steps.tests.outcome == 'failure'
-        run: npm test
+        run: npm run check

@@ -1,6 +1,20 @@
+/**
+ * Parity harness: run the same cases through two runners and fail when the
+ * second one scores below the first.
+ *
+ * Status: stub. `npm run benchmark:parity` runs every case against the built-in
+ * deterministic fixtures on both sides, which proves the harness and the
+ * scoring check work — it is not a comparison and its numbers must not be
+ * quoted anywhere. A real comparison needs `--config <file>` with two real
+ * runners (a logged-in agent CLI plus model quota), so it is not in CI either;
+ * `test/benchmark-parity.test.mjs` only drives the stub path and fake runners.
+ * The result-table template in docs/benchmark-parity.md stays blank until a
+ * real run exists.
+ */
 import { spawn } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import fsp from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
@@ -318,7 +332,7 @@ export async function runParityBenchmark(config, { stub = false, timeoutMs = 120
   const cases = config.cases?.length ? config.cases : stubCases
   const rows = []
   const violations = []
-  const tempRoot = config.tempRoot ?? path.join(root, '.benchmark-tmp')
+  const tempRoot = config.tempRoot ?? path.join(os.tmpdir(), 'teamlead-benchmark')
   await fsp.mkdir(tempRoot, { recursive: true })
   for (const testcase of cases) {
     const caseRoot = await fsp.mkdtemp(path.join(tempRoot, 'parity-'))
@@ -357,8 +371,21 @@ export async function runParityBenchmark(config, { stub = false, timeoutMs = 120
   if (summary.superagent.score < summary.baseline.score) {
     violations.push(`superagent total score ${summary.superagent.score} below baseline ${summary.baseline.score}`)
   }
-  return { ok: violations.length === 0, violations, summary, cases: rows }
+  return { stub, ok: violations.length === 0, violations, summary, cases: rows }
 }
+
+const usage = [
+  'benchmark-parity: no runners configured, nothing to compare.',
+  '',
+  '  npm run benchmark:parity                     stub harness: both sides run the same',
+  '                                               deterministic fixtures; not a comparison',
+  '  node scripts/benchmark-parity.mjs --config <file>',
+  '                                               real comparison; the config needs',
+  '                                               runners.baseline.command and',
+  '                                               runners.superagent.command',
+  '',
+  'A real run needs a logged-in agent CLI and model quota, so it stays out of CI.',
+].join('\n')
 
 async function main() {
   const args = process.argv.slice(2)
@@ -366,9 +393,23 @@ async function main() {
   const configIndex = args.indexOf('--config')
   const outIndex = args.indexOf('--out')
   const config = configIndex >= 0 ? JSON.parse(await fsp.readFile(path.resolve(args[configIndex + 1]), 'utf8')) : {}
-  const report = await runParityBenchmark(config, { stub })
+  const configured = Boolean(config.runners?.baseline?.command && config.runners?.superagent?.command)
+  // Neither runner present used to reach spawn() as `undefined` and end in a
+  // TypeError stack that looked like a harness bug rather than missing setup.
+  if (!stub && !configured) {
+    console.error(usage)
+    process.exitCode = 2
+    return
+  }
+  const report = await runParityBenchmark(config, { stub: stub || !configured })
   const json = JSON.stringify(report, null, 2)
   if (outIndex >= 0) await fsp.writeFile(path.resolve(args[outIndex + 1]), `${json}\n`)
+  if (report.stub) {
+    console.error(
+      'STUB: 两侧跑同一套确定性桩，只证明 harness 与判分可用；分数不构成对照，不得引用为实测结果。'
+      + '真实对照的接法与结果表模板见 docs/benchmark-parity.md。',
+    )
+  }
   console.log(json)
   if (!report.ok) process.exitCode = 1
 }
