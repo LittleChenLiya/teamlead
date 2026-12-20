@@ -17,7 +17,9 @@ import { failureKindLine, handoffNextStep } from '../lib/orchestrator.js'
 
 const BUDGET = '提高预算只能新开 run'
 const RESUME_ENVIRONMENT = '换会话后 resume'
-const RESUME_PLANNING = '回答规划里的问题后 resume'
+// Planning has two sub-cases and one action: neither can be answered from the
+// CLI, so both must say what the command can actually do.
+const RESUME_PLANNING = '计划无效就 resume 重新规划；有提问要先把答案写进新 run 的目标（CLI 没有回答命令）'
 const RESUME_DELIVERY = '补齐缺失或未验证的产物后 resume'
 const RESUME_TOOL = '按上面的原因修好子任务后 resume'
 const NEW_RUN = '还需要这份结果就新开 run'
@@ -25,6 +27,13 @@ const NEW_RUN = '还需要这份结果就新开 run'
 test('the next step follows the failure kind, not the status', () => {
   const cases = [
     ['planning', { status: 'failed', plan: { mode: 'invalid' } }, RESUME_PLANNING],
+    // The other planning sub-case: the planner stopped for a human and no worker
+    // ever started. Same action, because the CLI has no answer command either.
+    ['planning', {
+      status: 'failed',
+      plan: { needsInput: ['用哪个分支？'] },
+      subtasks: [{ key: 'w1', status: 'pending' }],
+    }, RESUME_PLANNING],
     ['environment', {
       status: 'failed',
       subtasks: [{ key: 'w1', status: 'pending', blockKind: 'capability' }],
@@ -39,6 +48,21 @@ test('the next step follows the failure kind, not the status', () => {
   for (const [kind, run, action] of cases) {
     assert.deepEqual(handoffNextStep(run), { kind, action }, `kind ${kind}`)
   }
+})
+
+test('the planning step names what the CLI can do, not what it cannot', () => {
+  // The step must not tell the reader to answer a question the CLI never asks:
+  // `status` has no answer command, and `plan.mode === 'invalid'` leaves nothing
+  // to answer at all.
+  const invalid = handoffNextStep({ status: 'failed', plan: { mode: 'invalid' } })
+  assert.match(invalid.action, /resume 重新规划/u)
+  assert.match(invalid.action, /CLI 没有回答命令/u)
+  const needsInput = handoffNextStep({
+    status: 'failed',
+    plan: { needsInput: ['用哪个分支？'] },
+    subtasks: [{ key: 'w1', status: 'pending' }],
+  })
+  assert.equal(needsInput.action, invalid.action)
 })
 
 test('a cancelled run gets a new run, because cancelling is not a failure kind', () => {
