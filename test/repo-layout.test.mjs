@@ -75,6 +75,32 @@ test('the install commands in the docs name the version this package publishes',
   }
 })
 
+test('npm run check runs the first-run evaluation', () => {
+  // The eval script claims a regression fails CI. That was false while `check`
+  // skipped it: the only caller was a test wrapper and CI never named the gate.
+  const check = pkg.scripts?.check ?? ''
+  assert.match(check, /eval:first-run/u,
+    `npm run check must run the deterministic eval gate, otherwise a broken first run stays green: ${check}`)
+})
+
+test('CI runs the documented gate, not a narrower command', async () => {
+  const workflow = await readFile(path.join(packageRoot, '.github', 'workflows', 'test.yml'), 'utf8')
+  const invoked = workflow.split(/\r?\n/u)
+    .map(line => line.match(/^\s*run:\s*(.+)$/u)?.[1]?.trim() ?? '')
+    .filter(Boolean)
+  assert.ok(invoked.includes('npm run check'),
+    `CI must run the command CONTRIBUTING tells contributors to run; it currently runs: ${invoked.join(' | ')}`)
+})
+
+test('both READMEs document how to run the eval and the benchmark', async () => {
+  for (const file of ['README.md', 'README.en.md', 'README.zh.md']) {
+    const text = await readFile(path.join(packageRoot, file), 'utf8')
+    for (const command of ['npm run eval:first-run', 'npm run benchmark:parity']) {
+      assert.ok(text.includes(command), `${file} must document \`${command}\``)
+    }
+  }
+})
+
 test('npm test executes every test file in test/', async () => {
   const script = pkg.scripts?.test ?? ''
   assert.ok(script.includes('--test'), 'the test script must run the node test runner')

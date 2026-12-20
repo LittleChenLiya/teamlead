@@ -1,10 +1,29 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { runParityBenchmark } from '../scripts/benchmark-parity.mjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const benchmarkScript = path.join(root, 'scripts', 'benchmark-parity.mjs')
+
+function runBenchmarkCli(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [benchmarkScript, ...args], {
+      cwd: root, env: process.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', reject)
+    child.on('close', code => resolve({ code, stdout, stderr }))
+  })
+}
 
 test('routed tasks default to direct execution and bypass the planner', async () => {
   const [host, router] = await Promise.all([
@@ -288,6 +307,7 @@ test('stub parity smoke covers all eight deterministic cases', async t => {
   const tempRoot = await createTempRoot(t, 'superagent-parity-stub-')
   const report = await runParityBenchmark({ tempRoot }, { stub: true })
   assert.equal(report.ok, true)
+  assert.equal(report.stub, true, 'a stub report must label itself, otherwise its scores read as a real comparison')
   assert.deepEqual(report.cases.map(row => row.id), [
     'simple-qa',
     'file-edit',
@@ -305,3 +325,29 @@ test('stub parity smoke covers all eight deterministic cases', async t => {
   assert.deepEqual(report.cases.find(row => row.id === 'approval-denial-retry').superagent.attempts.map(attempt => attempt.status), ['approval-denied', 'completed'])
   assert.equal(report.cases.find(row => row.id === 'workspace-isolation').superagent.workspaces.length, 2)
 })
+
+test('the benchmark harness runs and labels itself a stub', async () => {
+  // `npm run benchmark:parity` passes --stub. It used to print a TypeError stack
+  // and exit 1, because neither runner was configured and nothing said so.
+  const result = await runBenchmarkCli(['--stub'])
+  assert.equal(result.code, 0, result.stderr)
+  const report = JSON.parse(result.stdout)
+  assert.equal(report.stub, true)
+  assert.equal(report.cases.length, 8)
+  assert.match(result.stderr, /STUB/u, 'the command must say it is running the stub harness')
+  assert.match(result.stderr, /不构成对照/u, 'the banner must say the numbers are not a comparison')
+})
+
+test('a benchmark run without --stub or runners exits with instructions, not a stack trace', async t => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'teamlead-bench-config-'))
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  const config = path.join(dir, 'benchmark.json')
+  await fsp.writeFile(config, '{}\n')
+  for (const args of [[], ['--config', config]]) {
+    const result = await runBenchmarkCli(args)
+    assert.equal(result.code, 2, `${args.join(' ')}: ${result.stderr}`)
+    assert.match(result.stderr, /runners/u)
+    assert.doesNotMatch(result.stderr, /TypeError/u)
+  }
+})
+

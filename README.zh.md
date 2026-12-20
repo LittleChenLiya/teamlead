@@ -1327,9 +1327,27 @@ SHA-256）。`--format html` 把同样的内容写成一个自包含
 ## 开发
 
 ```bash
-npm test        # node:test, fake store and fake child spawner, no network
-npm pack        # inspect what would ship
+npm run check            # CI 跑的就是这条：测试 + 发布包完整性 + 首次运行评测
+npm test                 # 只跑测试，不联网
+npm run eval:first-run   # 5 个确定性场景，直接驱动 CLI 入口
+npm run benchmark:parity # 只有 stub harness，真实对照还没做
+npm pack                 # 查看会发布哪些文件
 ```
+
+`eval:first-run` 用 `test/fixtures/fake-agent-cli.mjs` 这个假后端驱动 `bin/teamlead.js`，
+每次用独立状态目录和一次性工作区，不联网、不消耗模型额度，整轮约 12 秒。覆盖：一句话问答、
+两个并行子任务、只交报告的交付被接受、短答复被拒绝（反向对照）、鉴权失败在创建 run 之前被识别。
+
+不覆盖：模型质量本身、真实 `claude` / `codex` / `opencode` 的登录与配额、DSH 宿主内的 run、
+浏览器界面。宿主那几条是 `npm run acceptance:host-mcp`、`npm run acceptance:real-prompt`
+和 `npm run test:host-integration`，都需要已登录的 CLI，不在 CI 里跑。
+
+怎么读输出：每个场景一行 `PASS <场景> (<毫秒>)`，最后一行 `5/5 场景通过`；任何一个场景失败，
+命令退出码就是 1，`npm run check` 和 CI 跟着变红。`--json` 输出机读汇总，`--only=<场景>` 只跑一个。
+
+`benchmark:parity` 目前是 stub：两侧跑的是同一套确定性桩，分数不构成对照，不要引用。
+真实对照要用 `--config` 指向两个真实 runner；case 清单、runner 协议和空的结果表
+（数字标「待实测」）在 [docs/benchmark-parity.md](docs/benchmark-parity.md)。
 
 "可以发布"意味着什么，写成了可勾选的行，在
 [docs/DONE.md](https://github.com/LittleChenLiya/teamlead/blob/main/docs/DONE.md)；其中大部分条目指向的真实宿主运行记录在

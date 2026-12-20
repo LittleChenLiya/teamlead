@@ -7,10 +7,11 @@
 需要 Node >= 22.15.0。这个包没有运行时依赖，不用装任何东西。
 
 ```bash
-npm run check       # 测试 + 发布包完整性 + 目录守卫
+npm run check       # 测试 + 发布包完整性 + 目录守卫 + 首次运行评测
 ```
 
-提交前跑这一条。CI 在 ubuntu 和 windows 上各跑一次 `npm test`。
+提交前跑这一条。CI 在 ubuntu 和 windows 上各跑一次同一条命令（`npm run check`），
+所以 `check` 里加了什么，CI 就多跑什么。
 
 ## 代码放哪
 

@@ -284,6 +284,23 @@ This project was called `dsh-superagent`, published as `@xiangyixie/dsh-superage
 
 Both names exist on npm: `@xiangyixie/teamlead` is live, and the old package is marked deprecated with a pointer to the new one.
 
+## Tests, eval and benchmark
+
+```bash
+npm run check             # what CI runs: tests + packed-file check + first-run eval
+npm test                  # tests only, no network
+npm run eval:first-run    # 5 deterministic scenarios through the real CLI entry
+npm run benchmark:parity  # stub harness only; there is no real comparison yet
+```
+
+`eval:first-run` drives `bin/teamlead.js` with the fake backend in `test/fixtures/fake-agent-cli.mjs`, isolated state and a throwaway workspace — no network, no model quota, about 12 seconds. It covers: a one-line answer, two parallel subtasks, a report-only deliverable accepted, a short reply rejected (negative control), and an auth failure classified before a run is created.
+
+It does not cover model quality, the real `claude` / `codex` / `opencode` CLIs (login, quota, rate limits), the DSH host, or the browser UI. Host paths are `npm run acceptance:host-mcp`, `npm run acceptance:real-prompt` and `npm run test:host-integration`; they need a logged-in CLI and stay out of CI.
+
+Reading the output: one `PASS <scenario> (<ms>)` line per scenario, then `5/5 场景通过`. A failing scenario makes the command exit 1, which fails `npm run check` and the CI job. `--json` prints a machine-readable summary; `--only=<scenario>` reruns one.
+
+`benchmark:parity` is a stub: both sides run the same deterministic fixtures, so its scores are not a comparison and should not be quoted. A real run needs `--config` with two real runners. The cases, the runner protocol and an empty result table (numbers marked 待实测, pending measurement) are in [docs/benchmark-parity.md](docs/benchmark-parity.md).
+
 ## Docs
 
 If it saves you the job of juggling sessions, a star keeps it going: [Star the repo](https://github.com/LittleChenLiya/teamlead)
