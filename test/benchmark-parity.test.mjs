@@ -351,3 +351,31 @@ test('a benchmark run without --stub or runners exits with instructions, not a s
   }
 })
 
+test('a missing or valueless --config exits with a message, not a stack trace', async t => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'teamlead-bench-missing-'))
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  for (const args of [['--config', path.join(dir, 'absent.json')], ['--config']]) {
+    const result = await runBenchmarkCli(args)
+    assert.equal(result.code, 2, `${args.join(' ')}: ${result.stderr}`)
+    assert.match(result.stderr, /--config/u)
+    assert.doesNotMatch(result.stderr, /TypeError|\n\s+at /u, 'a usage error must not print a stack')
+  }
+})
+
+test('--stub together with configured runners is refused instead of silently ignoring them', async t => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'teamlead-bench-conflict-'))
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  const runner = { command: process.execPath, args: ['-e', 'process.exit(0)'] }
+  const config = path.join(dir, 'benchmark.json')
+  await fsp.writeFile(config, JSON.stringify({ runners: { baseline: runner, superagent: runner } }))
+  const result = await runBenchmarkCli(['--stub', '--config', config])
+  assert.equal(result.code, 2, result.stderr)
+  assert.match(result.stderr, /--stub/u)
+})
+
+test('the npm benchmark script stays an explicit stub run', async () => {
+  const pkg = JSON.parse(await fsp.readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.match(pkg.scripts?.['benchmark:parity'] ?? '', /--stub\b/u,
+    'without --stub the npm command either crashes or silently claims a comparison')
+})
+

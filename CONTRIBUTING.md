@@ -10,8 +10,8 @@
 npm run check       # 测试 + 发布包完整性 + 目录守卫 + 首次运行评测
 ```
 
-提交前跑这一条。CI 在 ubuntu 和 windows 上各跑一次同一条命令（`npm run check`），
-所以 `check` 里加了什么，CI 就多跑什么。
+提交前跑这一条。CI 在 ubuntu 和 windows × Node 22/24 共四条矩阵腿上各跑一次同一条命令
+（`npm run check`）；失败会把整条命令重跑一次，所以 `check` 里加了什么，CI 就多跑什么。
 
 ## 代码放哪
 

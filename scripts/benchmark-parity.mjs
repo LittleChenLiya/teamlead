@@ -387,13 +387,46 @@ const usage = [
   'A real run needs a logged-in agent CLI and model quota, so it stays out of CI.',
 ].join('\n')
 
+/** Value of `--flag value`, `null` when the flag has no value, `undefined` when absent. */
+function flagValue(args, flag) {
+  const index = args.indexOf(flag)
+  if (index < 0) return undefined
+  const value = args[index + 1]
+  return value === undefined || value.startsWith('--') ? null : value
+}
+
 async function main() {
   const args = process.argv.slice(2)
   const stub = args.includes('--stub')
-  const configIndex = args.indexOf('--config')
-  const outIndex = args.indexOf('--out')
-  const config = configIndex >= 0 ? JSON.parse(await fsp.readFile(path.resolve(args[configIndex + 1]), 'utf8')) : {}
+  const configArg = flagValue(args, '--config')
+  const outArg = flagValue(args, '--out')
+  if (configArg === null || outArg === null) {
+    const flag = configArg === null ? '--config' : '--out'
+    console.error(`benchmark-parity: ${flag} 需要一个文件路径\n\n${usage}`)
+    process.exitCode = 2
+    return
+  }
+  let config = {}
+  if (configArg !== undefined) {
+    try {
+      config = JSON.parse(await fsp.readFile(path.resolve(configArg), 'utf8'))
+    } catch (error) {
+      console.error(`benchmark-parity: --config 指向的配置读不到（${configArg}）：${error.message}`)
+      process.exitCode = 2
+      return
+    }
+  }
   const configured = Boolean(config.runners?.baseline?.command && config.runners?.superagent?.command)
+  // `--stub --config real.json` used to keep the stub and drop the real runners
+  // without a word, which is the one thing a labelled stub must never do.
+  if (stub && configured) {
+    console.error(
+      'benchmark-parity: --stub 与已配置的 runners 不能同时出现；真实 runner 不会被静默忽略。'
+      + '真实对照请直接运行 node scripts/benchmark-parity.mjs --config <file>。',
+    )
+    process.exitCode = 2
+    return
+  }
   // Neither runner present used to reach spawn() as `undefined` and end in a
   // TypeError stack that looked like a harness bug rather than missing setup.
   if (!stub && !configured) {
@@ -401,9 +434,9 @@ async function main() {
     process.exitCode = 2
     return
   }
-  const report = await runParityBenchmark(config, { stub: stub || !configured })
+  const report = await runParityBenchmark(config, { stub })
   const json = JSON.stringify(report, null, 2)
-  if (outIndex >= 0) await fsp.writeFile(path.resolve(args[outIndex + 1]), `${json}\n`)
+  if (outArg !== undefined) await fsp.writeFile(path.resolve(outArg), `${json}\n`)
   if (report.stub) {
     console.error(
       'STUB: 两侧跑同一套确定性桩，只证明 harness 与判分可用；分数不构成对照，不得引用为实测结果。'

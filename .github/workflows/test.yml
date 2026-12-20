@@ -8,10 +8,10 @@ on:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
-    # The gate now also packs the tarball and runs the first-run evaluation, and
-    # the retry step can run the whole thing twice; 10 minutes was measured
-    # without those two steps.
-    timeout-minutes: 15
+    # `npm run check` includes the packed-file check and the first-run eval, and
+    # the retry step can run all of it a second time; the slowest observed leg
+    # (windows, Node 24) took 6m44s, so a full retry needs more than 15 minutes.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
