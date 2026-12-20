@@ -75,24 +75,104 @@ test('the install commands in the docs name the version this package publishes',
   }
 })
 
+/**
+ * Just enough YAML to read the workflow's steps: list items under `steps:`,
+ * scalar fields, and block scalars (`run: |`). A whole-file `includes()` check
+ * would pass for a step that never runs or cannot fail the job.
+ */
+function workflowSteps(text) {
+  const lines = text.split(/\r?\n/u)
+  const steps = []
+  let inSteps = false
+  let stepsIndent = null
+  let itemIndent = null
+  let current = null
+  const close = () => {
+    if (current) steps.push(current)
+    current = null
+  }
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    if (!line.trim() || line.trim().startsWith('#')) continue
+    const indent = line.match(/^\s*/u)[0].length
+    if (!inSteps) {
+      if (line.trim() === 'steps:') {
+        inSteps = true
+        stepsIndent = indent
+      }
+      continue
+    }
+    if (indent <= stepsIndent) {
+      close()
+      inSteps = false
+      stepsIndent = null
+      itemIndent = null
+      continue
+    }
+    const item = line.match(/^(\s*)- (.*)$/u)
+    if (item) {
+      if (itemIndent === null) itemIndent = item[1].length
+      if (item[1].length === itemIndent) {
+        close()
+        current = { fields: {} }
+        const kv = item[2].match(/^([\w-]+):\s*(.*)$/u)
+        if (kv) current.fields[kv[1]] = kv[2].trim()
+      }
+      continue
+    }
+    if (!current) continue
+    const kv = line.trim().match(/^([\w-]+):\s*(.*)$/u)
+    if (!kv) continue
+    const [, key, value] = kv
+    if (/^[|>][-+]?$/u.test(value)) {
+      const block = []
+      let next = index + 1
+      for (; next < lines.length; next += 1) {
+        const child = lines[next]
+        if (!child.trim()) continue
+        if (child.match(/^\s*/u)[0].length <= indent) break
+        block.push(child.trim())
+      }
+      current.fields[key] = block.join('\n')
+      index = next - 1
+    } else {
+      current.fields[key] = value.trim()
+    }
+  }
+  close()
+  return steps
+}
+
 test('npm run check runs the first-run evaluation', () => {
-  // The eval script claims a regression fails CI. That was false while `check`
-  // skipped it: the only caller was a test wrapper and CI never named the gate.
+  // npm test no longer spawns the eval script (test/first-run-eval.test.mjs only
+  // covers its cleanup helper), so `check` is the one place the five scenarios
+  // run. Dropping this line would leave them unrun, which is why it is guarded.
   const check = pkg.scripts?.check ?? ''
   assert.match(check, /eval:first-run/u,
-    `npm run check must run the deterministic eval gate, otherwise a broken first run stays green: ${check}`)
+    `npm run check must run the deterministic eval gate; without it nothing runs the scenarios: ${check}`)
 })
 
-test('CI runs the documented gate, not a narrower command', async () => {
+test('CI runs the documented gate from a step that can fail the job', async () => {
   const workflow = await readFile(path.join(packageRoot, '.github', 'workflows', 'test.yml'), 'utf8')
-  const invoked = workflow.split(/\r?\n/u)
-    .map(line => line.match(/^\s*run:\s*(.+)$/u)?.[1]?.trim() ?? '')
-    .filter(Boolean)
-  assert.ok(invoked.includes('npm run check'),
-    `CI must run the command CONTRIBUTING tells contributors to run; it currently runs: ${invoked.join(' | ')}`)
+  const steps = workflowSteps(workflow).filter(step => step.fields.run)
+  const gate = steps.filter(step => step.fields.run === 'npm run check')
+  assert.ok(gate.length > 0,
+    `CI must run the command CONTRIBUTING tells contributors to run; it currently runs: ${steps.map(step => step.fields.run).join(' | ')}`)
+  const unconditional = gate.filter(step => step.fields.if === undefined)
+  assert.ok(unconditional.length > 0,
+    'at least one `npm run check` step must run on every build, not only as a retry')
+  const strictRetry = gate.filter(step => step.fields['continue-on-error'] !== 'true'
+    && /failure/u.test(step.fields.if ?? ''))
+  for (const step of unconditional) {
+    if (step.fields['continue-on-error'] !== 'true') continue
+    assert.ok(strictRetry.some(retry => steps.indexOf(retry) > steps.indexOf(step)),
+      'a continue-on-error step is only safe when a later step reruns the same command and can fail the job')
+  }
 })
 
-test('both READMEs document how to run the eval and the benchmark', async () => {
+test('README.md, README.en.md and README.zh.md document the eval and benchmark commands', async () => {
+  // The other translations (ja / ko / es) are allowed to lag one release per
+  // CONTRIBUTING.md; they are not asserted here so nobody assumes they are.
   for (const file of ['README.md', 'README.en.md', 'README.zh.md']) {
     const text = await readFile(path.join(packageRoot, file), 'utf8')
     for (const command of ['npm run eval:first-run', 'npm run benchmark:parity']) {

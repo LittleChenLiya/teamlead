@@ -283,6 +283,7 @@ README is updated to the version being released.
 - 新增 `superagent_repo_wiki` 工具与 `/repo-wiki` Console API；支持 `generate/status/list/read/query/link/unlink`。
 - 简单任务默认直接执行，复杂任务才规划；浏览器/桌面能力缺失时降级并说明原因，子会话使用与父会话对等的有效工具和权限。
 - 新增八项可重复对照基准 `scripts/benchmark-parity.mjs`，超级智能体得分低于普通会话基线时门禁失败。
+- 更正（2026-12-21）：上一条只交付了 harness 与判分逻辑，没有跑过真实对照。`npm run benchmark:parity` 现在是显式 stub（`--stub`、报告里 `stub: true`），两侧跑同一套确定性桩，分数不得引用为实测结果；真实对照需要 `--config` 接两个真实 runner，见 `docs/benchmark-parity.md`。
 
 ### 修复与收尾
 

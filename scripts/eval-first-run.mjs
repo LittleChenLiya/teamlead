@@ -4,16 +4,18 @@
  *
  * Each case drives the real CLI/bin entry point with the fake agent backend,
  * isolated state and a non-git workspace. No network or model quota is involved.
- * Run it with `npm run eval:first-run`; `npm run check` runs it after the test
- * suite and CI runs `npm run check`, so any failing scenario exits 1 and turns
- * the build red. `--json` prints a machine-readable summary, `--only=<case>`
- * runs one scenario. It proves the CLI paths, not model quality: real backends,
- * the DSH host and the UI are covered by the acceptance commands instead.
+ * Run it with `npm run eval:first-run`; `npm test` does not spawn it, `npm run
+ * check` runs it once after the test suite and CI runs `npm run check`, so any
+ * failing scenario exits 1 and turns the build red. `--json` prints a
+ * machine-readable summary, `--only=<case>` runs one scenario. It proves the CLI
+ * paths, not model quality: real backends, the DSH host and the UI are covered
+ * by the acceptance commands instead.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -23,8 +25,10 @@ const fixture = path.join(root, 'test', 'fixtures', 'fake-agent-cli.mjs')
 const agentCommand = `"${process.execPath}" "${fixture}"`
 
 function tempRoot() {
-  const configured = process.env.TEAMLEAD_EVAL_TMP ?? process.env.TEMP ?? process.env.TMP
-  return configured ? path.resolve(configured) : path.join(root, 'qa', 'tmp')
+  // Honour the platform temp dir so a run that only exports TMPDIR does not
+  // write into the repository through the qa/ fallback.
+  const configured = process.env.TEAMLEAD_EVAL_TMP ?? process.env.TEMP ?? process.env.TMP ?? os.tmpdir()
+  return path.resolve(configured)
 }
 
 async function runCli(args, { env = {}, timeoutMs = 120_000 } = {}) {

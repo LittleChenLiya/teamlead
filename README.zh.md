@@ -1336,11 +1336,13 @@ npm pack                 # 查看会发布哪些文件
 
 `eval:first-run` 用 `test/fixtures/fake-agent-cli.mjs` 这个假后端驱动 `bin/teamlead.js`，
 每次用独立状态目录和一次性工作区，不联网、不消耗模型额度，整轮约 12 秒。覆盖：一句话问答、
-两个并行子任务、只交报告的交付被接受、短答复被拒绝（反向对照）、鉴权失败在创建 run 之前被识别。
+两个并行子任务、只交报告的交付被接受、短答复被拒绝（反向对照）、鉴权失败被分类成 `auth`
+并给出登录/doctor 提示。每次构建只在 `npm run check` 里跑一次，不在 `npm test` 里。
 
-不覆盖：模型质量本身、真实 `claude` / `codex` / `opencode` 的登录与配额、DSH 宿主内的 run、
-浏览器界面。宿主那几条是 `npm run acceptance:host-mcp`、`npm run acceptance:real-prompt`
-和 `npm run test:host-integration`，都需要已登录的 CLI，不在 CI 里跑。
+不覆盖：模型质量本身、真实 `claude` / `codex` / `opencode` 的登录与配额、DSH 宿主里的 run、
+浏览器界面。`npm run test:host-integration` 是 `test/*.test.mjs` 的子集，已经在 `npm test` 和
+CI 里跑、不需要登录；`npm run acceptance:host-mcp` 只有 `list` / `run` 模式要登录（`--mode setup`
+不要），`npm run acceptance:real-prompt` 要真实后端；三条 acceptance 都不在 CI 里跑。
 
 怎么读输出：每个场景一行 `PASS <场景> (<毫秒>)`，最后一行 `5/5 场景通过`；任何一个场景失败，
 命令退出码就是 1，`npm run check` 和 CI 跟着变红。`--json` 输出机读汇总，`--only=<场景>` 只跑一个。
