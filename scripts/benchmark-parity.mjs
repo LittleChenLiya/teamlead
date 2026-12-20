@@ -417,11 +417,13 @@ async function main() {
     }
   }
   const configured = Boolean(config.runners?.baseline?.command && config.runners?.superagent?.command)
+  const anyRunner = Boolean(config.runners?.baseline || config.runners?.superagent)
   // `--stub --config real.json` used to keep the stub and drop the real runners
-  // without a word, which is the one thing a labelled stub must never do.
-  if (stub && configured) {
+  // without a word, which is the one thing a labelled stub must never do. A
+  // half-written config (one runner only) is refused for the same reason.
+  if (stub && anyRunner) {
     console.error(
-      'benchmark-parity: --stub 与已配置的 runners 不能同时出现；真实 runner 不会被静默忽略。'
+      'benchmark-parity: --stub 与配置里的 runners 不能同时出现；真实 runner 不会被静默忽略。'
       + '真实对照请直接运行 node scripts/benchmark-parity.mjs --config <file>。',
     )
     process.exitCode = 2
@@ -436,7 +438,15 @@ async function main() {
   }
   const report = await runParityBenchmark(config, { stub })
   const json = JSON.stringify(report, null, 2)
-  if (outArg !== undefined) await fsp.writeFile(path.resolve(outArg), `${json}\n`)
+  if (outArg !== undefined) {
+    try {
+      await fsp.writeFile(path.resolve(outArg), `${json}\n`)
+    } catch (error) {
+      console.error(`benchmark-parity: --out 写不进 ${outArg}：${error.message}`)
+      process.exitCode = 2
+      return
+    }
+  }
   if (report.stub) {
     console.error(
       'STUB: 两侧跑同一套确定性桩，只证明 harness 与判分可用；分数不构成对照，不得引用为实测结果。'
